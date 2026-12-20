@@ -1,0 +1,87 @@
+name: 缺陷报告
+description: 报告可复现的游戏行为、画面、音频或工具链问题
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请移除凭据、Cookie、token、真实个人数据、本机绝对路径与不必要的截图内容。安全漏洞请按 SECURITY.md 私下报告，不要公开提交。
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前检查
+      options:
+        - label: 我已搜索现有 issue，未找到相同问题
+          required: true
+        - label: 我已确认这不是需要私下报告的安全漏洞
+          required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么？你期望发生什么？
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 最小复现步骤
+      description: 请尽量给出可重复触发问题的操作顺序，以及问题出现的稳定程度。
+      placeholder: |
+        1. 打开游戏并开始奔跑
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: game_version
+    attributes:
+      label: 游戏版本
+      description: 来自 package.json、发布标签或 commit。
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 浏览器及版本、操作系统；如果涉及本地开发或测试，请补充 Node.js 与 pnpm 版本。不要填写本机用户名或绝对路径。
+      placeholder: "例如：桌面 Chrome 稳定版 / Windows 11；Node.js 24.x、pnpm 11.28.5（仅开发时）"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及区域
+      options:
+        - "玩法规则与手感（src/game、src/gameData.ts）"
+        - "画面渲染（src/renderer.ts、src/styles.css）"
+        - "音效与背景音乐（src/audio.ts）"
+        - "开始/结算、提示与入口指标（src/main.ts、index.html）"
+        - "测试、类型检查或构建"
+        - "文档"
+        - "其他"
+    validations:
+      required: true
+  - type: dropdown
+    id: audio_state
+    attributes:
+      label: 音频状态
+      description: 问题发生时浏览器音频处于哪种情况？不确定可选最后一项。
+      options:
+        - "正常：首次手势后已有声音"
+        - "浏览器不允许或没有音频能力（静默降级）"
+        - "不涉及音频或不确定"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或控制台输出
+      description: 可选。仅粘贴脱敏后的最小输出，不要包含凭据、token、Cookie 或本机绝对路径。
+      render: shell
+  - type: textarea
+    id: additional
+    attributes:
+      label: 其他补充信息
+      description: 可选。例如窗口切换、改变窗口尺寸或清空 localStorage 后的表现。请勿填写敏感信息。

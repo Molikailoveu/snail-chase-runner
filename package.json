@@ -1,0 +1,29 @@
+{
+  "name": "snail-chase-runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "蜗牛追逐：桌面浏览器上的横板无尽追逐跑酷，主角自动向右奔跑，玩家只用跳跃与下蹲躲避障碍并摆脱死亡蜗牛。",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Molikailoveu/snail-chase-runner.git"
+  },
+  "homepage": "https://github.com/Molikailoveu/snail-chase-runner#readme",
+  "bugs": {
+    "url": "https://github.com/Molikailoveu/snail-chase-runner/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

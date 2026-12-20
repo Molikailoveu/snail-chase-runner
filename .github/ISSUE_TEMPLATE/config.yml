@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 私密报告安全漏洞
+    url: https://github.com/Molikailoveu/snail-chase-runner/security/advisories/new
+    about: 请勿在公开 issue 中披露漏洞细节、凭据或私人数据；报告前请先脱敏。
+  - name: 阅读项目文档
+    url: https://github.com/Molikailoveu/snail-chase-runner#readme
+    about: 玩法、本地运行、测试与验证说明。
