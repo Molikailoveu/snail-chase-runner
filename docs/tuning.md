@@ -60,10 +60,10 @@
 
 - 数据字段：`gameData.snail.offscreenCatchUpRatio = 0.5`。`GameSessionConfig.offscreenCatchUpRatio` 可覆写，必须为有限数且位于 `[0, 1]`；默认取数据值，`0` 表示关闭。
 - 触发时机：每次障碍受击或掉坑的 `applyHit()` 之后，仅当 `speedAfter < speedBefore`（速度实际下降）才判断。普通障碍减速、恢复中再次受击造成的完全失速、完全失速后的后续实际扣减，以及掉坑的实际减速，均可各自触发；速度未变的受击（例如下限处 `1→1`）不触发。仅道具令蜗牛减速或玩家正常移动不触发。
-- 位置条件：当时的整只蜗牛（闭 AABB）必须已完全位于镜头左侧之外，即 `snailHitbox.right <= cameraX`，其中 `cameraX = player.x − 16 × 0.4`。蜗牛有任何部分在画面内或在前方时不触发，仍按普通规则移动。
+- 位置条件：判定发生在每次障碍受击或掉坑的 `applyHit()` 之后；按本步主角与蜗牛已完成正常位移后的当前快照状态判断，不采用连续碰撞的 enter 子步插值位置或上一帧旧快照。整只蜗牛闭 AABB 右缘不超过此时镜头左缘才算离屏，即 `snailHitbox.right <= cameraX`，其中 `cameraX = player.x − 16 × 0.4`，`player.x`、`cameraX` 与蜗牛位置均取该时刻的当前值。蜗牛有任何部分在画面内或在前方时不触发，仍按普通规则移动。
 - 追上量：取当前中心到中心的追逐距离 `player.x − snail.x` 的设定比例（默认 50%），令 `snailX += chaseDistanceBefore × ratio`，`chaseDistanceAfter = chaseDistanceBefore × (1 − ratio)`；同一步立即生效。
-- 边界与顺序：`ratio = 0`（或没有正的追上量）时不移动也不发事件。同一步内多个独立实际减速受击按当前状态逐次判断：前一次已使蜗牛不再整只离屏时，后续不再触发；若仍完全离屏，则按更新后的当前距离再次结算。
-- 影响范围：只移动 `snail.x`。不改 `snailSpeed`、减速剩余时间、击退、成长、宽限、玩家速度或恢复状态、分数与档位，也不直接结束本局；结束仍由主角与蜗牛碰撞箱接触决定。
+- 边界与顺序：`ratio = 0`（或没有正的追上量）时不移动也不发事件。同一步内多个独立实际减速受击按当前状态逐次判断（前一次追赶若已更新蜗牛位置，后续看更新后的状态）：前一次已使蜗牛不再整只离屏时，后续不再触发；若仍完全离屏，则按更新后的当前距离再次结算。
+- 影响范围：只移动 `snail.x`，追赶结算本身不调用或改写结束状态；不改 `snailSpeed`、减速剩余时间、击退、成长、宽限、玩家速度或恢复状态、分数与档位。是否结束本局仍只看同一固定步后续及之后的碰撞箱接触：默认 `0.5` 从合法整只离屏且实际减速的条件出发，追赶后不会因此同一步接触；若覆写为更高比例（尤其 `1`），蜗牛可能被拉入接触范围，并在同一固定步后续的碰撞检查中结束本局。
 - 可观察反馈：触发时发出公开事件 `snailCatchUpApplied`，包含 `source`（`obstacleHit` 或 `pitFell`）、`obstacleId`、`obstacleKind`、`templateId`、`templateIndex`、`ratio`、`chaseDistanceBefore`、`chaseDistanceAfter`、`distanceClosed`、`snailXBefore`、`snailXAfter` 等；配有独立短促上升音效，不新增 HUD 文本。
 
 ## 跳跃与下蹲
