@@ -129,11 +129,23 @@ const rawGameData = {
     widthToHeight: 1.2,
     initialChaseDistance: 6.0,
     /**
-     * Share of the current centre-to-centre chase distance the death snail
-     * instantly closes after a hit that actually slows the player while the
-     * whole snail AABB is already left of the camera.
+     * Share of the projected centre-to-centre chase gap that an actual hit
+     * slowdown may close while the whole snail AABB is already left of the
+     * camera. The projected gap subtracts catch-up distance still pending
+     * from an active rush, so repeated triggers never count pending catch-up
+     * twice. Displacement is applied by the fixed-step eased rush and bounded
+     * by the minimum chase gap.
      */
     offscreenCatchUpRatio: 0.5,
+    /**
+     * Minimum centre-to-centre chase gap the offscreen catch-up extra
+     * displacement may not push the snail past. In the 16 m view with the
+     * runner at 0.4 of the width, 6.4 m is the half-body-visible lead; this is
+     * a tunable data value independent of camera and growth size.
+     */
+    offscreenCatchUpMinChaseDistance: 6.4,
+    /** Fixed duration of the eased catch-up rush (0.5 s = 30 fixed steps). */
+    offscreenCatchUpDurationSeconds: 0.5,
   },
   scoring: {
     metersPerPoint: 1.0,

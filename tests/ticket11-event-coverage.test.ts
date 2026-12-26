@@ -261,7 +261,7 @@ describe('Ticket 11 公开领域事件可触发全部音效来源', () => {
     expect(only(events, 'recoveryCompleted')).toHaveLength(1);
   });
 
-  it('离屏实际减速受击产生 snailCatchUpApplied，紧跟对应 obstacleHit 之后且不被 fullStall 重复结算', () => {
+  it('离屏实际减速受击启动缓动追赶 snailCatchUpApplied，紧跟对应 obstacleHit 之后且不被 fullStall 重复结算', () => {
     const events = collectOffscreenCatchUpEvents();
     const catchUps = only(events, 'snailCatchUpApplied');
     expect(catchUps).toHaveLength(1);
@@ -274,9 +274,28 @@ describe('Ticket 11 公开领域事件可触发全部音效来源', () => {
       templateId: 'ticket11-catchup',
       templateIndex: 0,
       ratio: 0.5,
+      durationSteps: 30,
+      minChaseDistance: 6.4,
     });
-    expect(catchUps[0]!.chaseDistanceAfter).toBeCloseTo(
+    expect(catchUps[0]!.chaseDistanceBefore).toBeGreaterThan(1000);
+    expect(catchUps[0]!.projectedChaseDistanceBefore).toBeCloseTo(
+      catchUps[0]!.chaseDistanceBefore,
+      9,
+    );
+    expect(catchUps[0]!.targetChaseDistance).toBeCloseTo(
       catchUps[0]!.chaseDistanceBefore * 0.5,
+      9,
+    );
+    expect(catchUps[0]!.plannedDistanceClosed).toBeCloseTo(
+      catchUps[0]!.chaseDistanceBefore - catchUps[0]!.targetChaseDistance,
+      9,
+    );
+    expect(catchUps[0]!.totalPendingDistance).toBeCloseTo(
+      catchUps[0]!.plannedDistanceClosed,
+      9,
+    );
+    expect(catchUps[0]!.snailXTarget - catchUps[0]!.snailXBefore).toBeCloseTo(
+      catchUps[0]!.totalPendingDistance,
       9,
     );
     expect(events.map((event) => event.type).slice(0, 2)).toEqual([

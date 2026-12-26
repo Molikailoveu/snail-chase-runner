@@ -1,6 +1,6 @@
 # 调参表（可调）
 
-以下为现行可调初值表。它们是可调的初值，不是不可更改的架构约束；结构规则以 `GLOSSARY.md` 和 `docs/adr/` 为准，现行规则修订见 ADR 0030–0032，早先的 spec 与 tickets 仅是首版历史。原型试玩或调整平衡后可直接更新本文件的数值，并同步 `src/gameData.ts` 与受影响的测试。
+以下为现行可调初值表。它们是可调的初值，不是不可更改的架构约束；结构规则以 `GLOSSARY.md` 和 `docs/adr/` 为准，现行规则修订见 ADR 0030–0033，早先的 spec 与 tickets 仅是首版历史。原型试玩或调整平衡后可直接更新本文件的数值，并同步 `src/gameData.ts` 与受影响的测试。
 
 除特别说明外，距离单位为米（m），时间单位为秒（s），速度单位为 m/s，加速度单位为 m/s²。
 
@@ -56,15 +56,20 @@
 
 ## 离屏追赶
 
-以下为当前可调初值；结构规则见 `GLOSSARY.md` 的“离屏追赶”和 ADR 0031。
+以下为当前可调初值；结构规则见 `GLOSSARY.md` 的“离屏追赶”和 ADR 0033（触发条件沿用 ADR 0031）。
 
-- 数据字段：`gameData.snail.offscreenCatchUpRatio = 0.5`。`GameSessionConfig.offscreenCatchUpRatio` 可覆写，必须为有限数且位于 `[0, 1]`；默认取数据值，`0` 表示关闭。
-- 触发时机：每次障碍受击或掉坑的 `applyHit()` 之后，仅当 `speedAfter < speedBefore`（速度实际下降）才判断。普通障碍减速、恢复中再次受击造成的完全失速、完全失速后的后续实际扣减，以及掉坑的实际减速，均可各自触发；速度未变的受击（例如下限处 `1→1`）不触发。仅道具令蜗牛减速或玩家正常移动不触发。
-- 位置条件：判定发生在每次障碍受击或掉坑的 `applyHit()` 之后；按本步主角与蜗牛已完成正常位移后的当前快照状态判断，不采用连续碰撞的 enter 子步插值位置或上一帧旧快照。整只蜗牛闭 AABB 右缘不超过此时镜头左缘才算离屏，即 `snailHitbox.right <= cameraX`，其中 `cameraX = player.x − 16 × 0.4`，`player.x`、`cameraX` 与蜗牛位置均取该时刻的当前值。蜗牛有任何部分在画面内或在前方时不触发，仍按普通规则移动。
-- 追上量：取当前中心到中心的追逐距离 `player.x − snail.x` 的设定比例（默认 50%），令 `snailX += chaseDistanceBefore × ratio`，`chaseDistanceAfter = chaseDistanceBefore × (1 − ratio)`；同一步立即生效。
-- 边界与顺序：`ratio = 0`（或没有正的追上量）时不移动也不发事件。同一步内多个独立实际减速受击按当前状态逐次判断（前一次追赶若已更新蜗牛位置，后续看更新后的状态）：前一次已使蜗牛不再整只离屏时，后续不再触发；若仍完全离屏，则按更新后的当前距离再次结算。
-- 影响范围：只移动 `snail.x`，追赶结算本身不调用或改写结束状态；不改 `snailSpeed`、减速剩余时间、击退、成长、宽限、玩家速度或恢复状态、分数与档位。是否结束本局仍只看同一固定步后续及之后的碰撞箱接触：默认 `0.5` 从合法整只离屏且实际减速的条件出发，追赶后不会因此同一步接触；若覆写为更高比例（尤其 `1`），蜗牛可能被拉入接触范围，并在同一固定步后续的碰撞检查中结束本局。
-- 可观察反馈：触发时发出公开事件 `snailCatchUpApplied`，包含 `source`（`obstacleHit` 或 `pitFell`）、`obstacleId`、`obstacleKind`、`templateId`、`templateIndex`、`ratio`、`chaseDistanceBefore`、`chaseDistanceAfter`、`distanceClosed`、`snailXBefore`、`snailXAfter` 等；配有独立短促上升音效，不新增 HUD 文本。
+- 数据字段：
+  - `gameData.snail.offscreenCatchUpRatio = 0.5`；`GameSessionConfig.offscreenCatchUpRatio` 可覆写，必须为有限数且位于 `[0, 1]`，`0` 表示关闭。
+  - `gameData.snail.offscreenCatchUpMinChaseDistance = 6.4`（m，中心到中心）；`GameSessionConfig.offscreenCatchUpMinChaseDistance` 可覆写为有限且非负的数。6.4 m 是当前 16 m 视野、主角位于宽度 0.4 处时主角中心到镜头左缘的距离：初始宽度 1.08 m 的蜗牛保持这个中心差距时中心恰在左缘，约半个身体可见。它是可调初值，不是“到主角表面距离”。
+  - `gameData.snail.offscreenCatchUpDurationSeconds = 0.5`；`GameSessionConfig.offscreenCatchUpDurationSeconds` 可覆写为有限、`> 0` 且 `≤ 5` 的数；`durationSteps = max(1, round(duration / fixedStep))`，默认 `0.5 s` 即 30 个固定步。
+- 触发时机与位置：每次障碍受击或掉坑的 `applyHit()` 之后，仅当 `speedAfter < speedBefore`（速度实际下降）才判断。判定发生在该固定步正常位移完成后，按当前快照（含正在进行的既有追赶已推进的部分）判断：整只蜗牛闭 AABB 右缘不超过此时镜头左缘，即 `snailHitbox.right <= cameraX`，`cameraX = player.x − 16 × 0.4`；不采用连续碰撞的 enter 子步插值位置或上一帧旧快照。蜗牛有任何部分在画面内或在前方时不触发。普通障碍减速、恢复中再次受击造成的完全失速、完全失速后的后续实际扣减、掉坑的实际减速均可触发；速度未变的受击（如 `1→1`）不触发。道具令蜗牛减速或玩家正常移动不触发。
+- 目标与权益：设当前实际中心到中心差距为 `chaseDistanceBefore = player.x − snail.x`，仍在途的追赶待交付量为 `pendingRemaining = max(0, totalDistance − appliedDistance)`（没有活动动画时为 0），`projectedGap = chaseDistanceBefore − pendingRemaining`，`targetGap = max(minChaseDistance, projectedGap × (1 − ratio))`。仅当 `targetGap < projectedGap` 才新增权益、启动或重定动画并发出事件：本次新增 `plannedDistanceClosed = projectedGap − targetGap`，总待交付 `totalPendingDistance = chaseDistanceBefore − targetGap = pendingRemaining + plannedDistanceClosed`，目标世界坐标 `snailXTarget = player.x − targetGap`。否则不发事件、不改既有动画；已有权益继续交付。由此旧动画未交付量不会被重复计入比例，也不会丢失。
+- 同一步多次受击与重定：每次独立实际减速受击按更新后的状态逐次结算。同一步多次可各自新增权益并累计到总待交付量；动画中途再次受击时，从当前真实 `snail.x` 保留未交付量，重算 `projectedGap`、目标与新增权益并重启完整计时（`elapsedSteps = 0`、`appliedDistance = 0`）；若目标已受保底限制而不再小于 `projectedGap`，不新增权益也不重复发事件。例：无在途追赶、实际差距 20 m、比例 0.5、保底 6.4 m 时目标 10 m、计划 10 m；实际差距 10 m 时目标 6.4 m、计划 3.6 m。动画中途实际差距 50 m、原计划尚余 25 m 时再次命中，`projectedGap = 25 m`，目标 12.5 m，本次新增 12.5 m，总待交付 37.5 m。
+- 动画与真实移动：启动步蜗牛位置不跳变，快照 `catchUp` 为 `active=true, elapsedSteps=0, progress=0`。此后每个运行中的固定步，在阶段 2 完成普通 `snailSpeed` 位移后推进动画：`elapsedSteps = min(durationSteps, elapsedSteps + 1)`，`progress = elapsedSteps / durationSteps`，缓动 `eased = progress² × (3 − 2 × progress)`，该步计划增量 `max(0, totalDistance × eased − appliedDistance)`；再以当时普通位移后的 `extraRoom = max(0, player.x − minChaseDistance − snail.x)` 钳制实际增量，`snail.x` 与 `appliedDistance` 只增加真正交付的部分。普通蜗牛移动、减速/击退、成长宽限、受击、计分与档位照旧；核心碰撞扫掠读取包含追赶位移后的真实位置。
+- 保底边界：保底只钳制本次追赶的额外位移，不冻结普通追击；因此普通移动或主角减速恢复仍可能让实际追逐距离自行低于 6.4 m。默认配置下（比例 0.5，保底 6.4 m），额外追赶不会把蜗牛带入接触范围；即使比例设为 `1`，目标仍受 `max(6.4, …)` 保护。只有另行覆写更低的保底时，额外追赶才可能进入接触范围；是否结束本局始终只看实际碰撞箱接触。`ratio = 0`、实际差距非正或 `targetGap >= projectedGap` 时，本次受击不启动或重定动画、不新增权益也不发事件（已有动画照常交付）。
+- 公开快照：`GameSnapshot.snail.catchUp` 为 `null`（无动画）或 `SnailCatchUpSnapshot`：`active`、`elapsedSteps`、`durationSteps`、`progress`（线性步数进度，位移用 smoothstep）、`chaseDistanceAtStart`、`targetChaseDistance`、`minChaseDistance`、`plannedDistance`（本次重定后的全部待交付额外位移）、`appliedDistance`（已交付的额外位移，可能因保底钳制低于计划）。完成帧保留 `active=false, elapsedSteps=durationSteps, progress=1` 一帧，下一个运行中的固定步清为 `null`；被追上时保留冻结帧。快照与事件均冻结且确定。
+- 公开事件：仍名为 `snailCatchUpApplied`，含义是启动或重定而不是到达完成。除原有 `step`、`x`、`y`、`source`（`obstacleHit`/`pitFell`）、`obstacleId`、`obstacleKind`、`templateId`、`templateIndex`、`ratio`、`chaseDistanceBefore`、`snailXBefore` 外，新增 `projectedChaseDistanceBefore`、`targetChaseDistance`、`plannedDistanceClosed`、`totalPendingDistance`、`durationSteps`、`minChaseDistance`、`snailXTarget`；不再携带即时到达结果字段。`snailXTarget` 是本次总待交付额外位移全部兑现后的计划世界坐标（不含之后普通移动）。
+- 可观察反馈：约 0.5 s 的真实冲刺配合 `snailCatchUpApplied` 的约 0.48 s 上升音与噪声扫频；渲染器只读 `snail.catchUp` 快照，绘制左缘气流带、向右速度线、方向箭头和蜗牛身后的渐隐尾流/残影，随进度淡出。沿用事件音效音量，不新增可见 HUD 文本或独立音量滑杆。
 
 ## 跳跃与下蹲
 
@@ -103,5 +108,5 @@
 
 - 事件反馈音效默认音量：80%。
 - 背景音乐默认音量：50%。
-- `snailCatchUpApplied` 使用独立的短促上升音效，沿用事件音效音量；不新增可见 HUD 或独立音量滑杆。
+- `snailCatchUpApplied` 使用约 0.48 s 的上升音与噪声扫频，配合约 0.5 s 的缓动冲近；沿用事件音效音量，不新增可见 HUD 或独立音量滑杆。
 - 首版不新增独立音量滑杆或设置页；玩家用系统或浏览器音量调节。

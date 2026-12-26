@@ -1,43 +1,214 @@
+import { ART_CONTENT_CROP, HERO_WALK_FRAMES, getArt } from './art';
+import type { ArtKey } from './art';
 import { offscreenAtmosphereIntensity } from './atmosphere';
 import { gameData } from './gameData';
-import type {
-  GameSnapshot,
-  HighObstacleSnapshot,
-  ItemSnapshot,
-  LowObstacleSnapshot,
-  ObstacleSnapshot,
-  PitObstacleSnapshot,
-} from './game/session';
+import type { GameSnapshot, ItemSnapshot, ObstacleSnapshot } from './game/session';
 
 /**
  * Canvas 2D presentation of the current public snapshot.
- * The renderer only reads the snapshot and never writes back to the simulation.
+ *
+ * The renderer only reads the snapshot and the preloaded art library. Every
+ * character, obstacle, pickup, terrain tile, lava tile and backdrop is a local
+ * PNG from src/art; code only paints light, shadow, particles and feedback
+ * lines around those pictures. Nothing here writes back to the simulation.
  */
 
 const TAU = Math.PI * 2;
+
+/** Metres of soil shown below the gameplay line y = 0. */
+const GROUND_DEPTH = 1.25;
+/** Metres covered by one Kenney terrain tile (70 px source). */
+const TILE = 1.0;
+/** Metres per vertical chain link in the hanging-weight obstacle. */
+const CHAIN_LINK = 0.8;
 
 /** Fixed air-jump flight time derived from its launch speed and gravity. */
 const DOUBLE_JUMP_AIR_TIME_SECONDS =
   (2 * gameData.jump.doubleJumpSpeed) / gameData.jump.gravity;
 
-/** [x in logical metres, y in logical metres, radius, alpha] */
-const STARS: ReadonlyArray<readonly [number, number, number, number]> = [
-  [0.8, 8.3, 0.032, 0.85],
-  [1.9, 6.1, 0.026, 0.55],
-  [2.7, 7.4, 0.038, 0.75],
-  [4.1, 5.3, 0.022, 0.5],
-  [5.2, 8.6, 0.04, 0.9],
-  [6.0, 6.8, 0.024, 0.55],
-  [7.3, 7.9, 0.03, 0.7],
-  [8.4, 5.8, 0.02, 0.45],
-  [9.1, 8.1, 0.034, 0.8],
-  [10.6, 6.7, 0.024, 0.6],
-  [11.4, 8.5, 0.028, 0.7],
-  [13.0, 5.4, 0.022, 0.45],
-  [14.2, 7.6, 0.034, 0.8],
-  [15.1, 6.2, 0.024, 0.55],
-  [15.7, 8.4, 0.028, 0.7],
-];
+// ---------------------------------------------------------------- primitives
+
+function hash01(seed: number): number {
+  let x = Math.imul(seed ^ (seed >>> 15), 2246822519);
+  x = Math.imul(x ^ (x >>> 13), 3266489907);
+  x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+
+function wrap(value: number, span: number): number {
+  return ((value % span) + span) % span;
+}
+
+/** Soft four-point sparkle used only as a light accent. */
+function sparkle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  color = 'rgba(255,255,255,0.92)',
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i += 1) {
+    const angle = (Math.PI / 4) * i - Math.PI / 2;
+    const reach = i % 2 === 0 ? radius : radius * 0.28;
+    const px = Math.cos(angle) * reach;
+    const py = Math.sin(angle) * reach;
+    if (i === 0) {
+      ctx.moveTo(px, py);
+    } else {
+      ctx.lineTo(px, py);
+    }
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+interface SpriteOptions {
+  readonly flipX?: boolean;
+}
+
+/**
+ * Draws an upright picture bottom-anchored at (centerX, bottomY) in the y-up
+ * world. When the manifest has alpha-bounds for the key, only those bounds are
+ * mapped to the requested rectangle, so the visible silhouette (not the PNG's
+ * transparent padding) is what lines up with the snapshot geometry.
+ */
+function drawSpriteBottom(
+  ctx: CanvasRenderingContext2D,
+  key: ArtKey,
+  centerX: number,
+  bottomY: number,
+  width: number,
+  height: number,
+  options: SpriteOptions = {},
+): void {
+  const image = getArt()[key];
+  const crop = ART_CONTENT_CROP[key];
+  const sx = crop?.x ?? 0;
+  const sy = crop?.y ?? 0;
+  const sw = crop?.width ?? image.naturalWidth;
+  const sh = crop?.height ?? image.naturalHeight;
+  ctx.save();
+  ctx.translate(centerX, bottomY);
+  if (options.flipX === true) {
+    ctx.scale(-1, 1);
+  }
+  ctx.translate(-width / 2, height);
+  ctx.scale(1, -1);
+  ctx.drawImage(image, sx, sy, sw, sh, 0, 0, width, height);
+  ctx.restore();
+}
+
+/** Draws an upright tile with its top-left at (x, topY) in the y-up world. */
+function drawTile(
+  ctx: CanvasRenderingContext2D,
+  key: ArtKey,
+  x: number,
+  topY: number,
+  width: number,
+  height: number,
+): void {
+  const image = getArt()[key];
+  ctx.save();
+  // Crisp pixel-grid tiles: nearest sampling keeps the 70 px tile edges
+  // seamless at fractional screen scales (bilinear clamps at each tile edge).
+  ctx.imageSmoothingEnabled = false;
+  ctx.translate(x, topY);
+  ctx.scale(1, -1);
+  ctx.drawImage(image, 0, 0, width, height);
+  ctx.restore();
+}
+
+const tilePatterns = new Map<ArtKey, CanvasPattern>();
+
+/**
+ * Repeating pattern for a terrain tile. Filling whole rows with a pattern
+ * (instead of stamping 70 px images one by one) keeps the repeat continuous
+ * across tile edges at any fractional screen scale, so no seam or hairline
+ * appears on the soil rows.
+ */
+function tilePattern(ctx: CanvasRenderingContext2D, key: ArtKey): CanvasPattern {
+  const cached = tilePatterns.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const pattern = ctx.createPattern(getArt()[key], 'repeat');
+  if (pattern === null) {
+    throw new Error(`Unable to create terrain pattern for ${key}`);
+  }
+  tilePatterns.set(key, pattern);
+  return pattern;
+}
+
+/** Fills a horizontal band [left,right] with world-aligned repeating tile art. */
+function fillTileRow(
+  ctx: CanvasRenderingContext2D,
+  key: ArtKey,
+  left: number,
+  right: number,
+  topY: number,
+  cameraX: number,
+): void {
+  const image = getArt()[key];
+  const pattern = tilePattern(ctx, key);
+  const sx = TILE / image.naturalWidth;
+  const sy = TILE / image.naturalHeight;
+  const phase = wrap(-cameraX, TILE);
+  pattern.setTransform(new DOMMatrix([sx, 0, 0, -sy, phase, topY]));
+  ctx.fillStyle = pattern;
+  ctx.fillRect(left, topY - TILE, right - left, TILE);
+}
+
+/** Draws a picture rotated around its centre in world space. */
+function drawSpriteCentered(
+  ctx: CanvasRenderingContext2D,
+  key: ArtKey,
+  centerX: number,
+  centerY: number,
+  height: number,
+  rotation = 0,
+): void {
+  const image = getArt()[key];
+  const crop = ART_CONTENT_CROP[key];
+  const aspect =
+    crop !== undefined ? crop.width / crop.height : image.naturalWidth / image.naturalHeight;
+  const width = height * aspect;
+  ctx.save();
+  ctx.translate(centerX, centerY);
+  ctx.rotate(rotation);
+  drawSpriteBottom(ctx, key, 0, -height / 2, width, height);
+  ctx.restore();
+}
+
+/** Width / height of the visible (cropped) picture. */
+function artAspect(key: ArtKey): number {
+  const crop = ART_CONTENT_CROP[key];
+  if (crop !== undefined) {
+    return crop.width / crop.height;
+  }
+  const image = getArt()[key];
+  return image.naturalWidth / image.naturalHeight;
+}
+
+/**
+ * World-space rectangle currently visible through the canvas clip, in metres
+ * with y pointing up. Height-limited frames (16:9 and wider) expose the full
+ * 10.25 m height with any width beyond 16 m as extra meadow at the sides;
+ * width-limited (narrow/tall) frames expose the full 16 m and extra sky or
+ * backdrop above and below the logical field.
+ */
+interface ViewBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+// ---------------------------------------------------------------- entry point
 
 export function drawGame(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
   const { width, height } = ctx.canvas;
@@ -46,30 +217,49 @@ export function drawGame(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot):
   }
 
   const world = gameData.world;
+  // Throws with a clear message if the host ignored the preload contract;
+  // it never silently paints an empty frame.
+  getArt();
 
-  // Letterbox surround: the logical field keeps its 16:9 shape at every window size.
+  // The logical field stays 16 m x 9 m and is never cropped: GROUND_DEPTH more
+  // metres of soil are shown below y = 0 by zooming the whole view uniformly.
+  const viewHeight = world.height + GROUND_DEPTH;
+  const scale = Math.min(width / world.width, height / viewHeight);
+  const left = (width - world.width * scale) / 2;
+  const top = (height - viewHeight * scale) / 2;
+  const groundScreenY = top + world.height * scale;
+  // World-space x range actually visible on the canvas. The 16 m field always
+  // fits horizontally; wider frames reveal extra meadow on both sides.
+  const viewMinX = -left / scale;
+  const viewMaxX = viewMinX + width / scale;
+  const view: ViewBounds = {
+    minX: viewMinX,
+    maxX: viewMaxX,
+    minY: (groundScreenY - height) / scale,
+    maxY: groundScreenY / scale,
+  };
+
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
-  ctx.fillStyle = '#060916';
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#c8edf6';
   ctx.fillRect(0, 0, width, height);
 
-  const scale = Math.min(width / world.width, height / world.height);
-  const left = (width - world.width * scale) / 2;
-  const top = (height - world.height * scale) / 2;
+  drawBackdrop(ctx, snapshot.cameraX, snapshot.step, width, height, groundScreenY, scale);
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(left, top, world.width * scale, world.height * scale);
+  ctx.rect(0, 0, width, height);
   ctx.clip();
-
   // Logical metres with y pointing up. View x = world x - cameraX.
   ctx.setTransform(scale, 0, 0, -scale, left, top + world.height * scale);
 
-  drawSky(ctx, snapshot.cameraX);
-  drawHills(ctx, snapshot.cameraX);
-  drawGround(ctx, snapshot.cameraX, snapshot.obstacles);
+  drawGround(ctx, snapshot, viewMinX, viewMaxX);
+  drawPitLight(ctx, snapshot);
+  drawGroundDecor(ctx, snapshot, viewMinX, viewMaxX);
   drawObstacles(ctx, snapshot);
   drawItems(ctx, snapshot);
+  drawSnailCatchUpRush(ctx, snapshot);
   drawSnail(ctx, snapshot);
   drawGraceBands(ctx, snapshot);
   drawSnailSlowAura(ctx, snapshot);
@@ -77,342 +267,399 @@ export function drawGame(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot):
   drawRunner(ctx, snapshot);
   drawAutoThrows(ctx, snapshot);
   drawRecoveryFeedback(ctx, snapshot);
-  drawOffscreenPressure(ctx, snapshot);
-  drawCaughtAtmosphere(ctx, snapshot);
+  drawOffscreenPressure(ctx, snapshot, view);
+  drawCaughtAtmosphere(ctx, snapshot, view);
 
   ctx.restore();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 
+// ---------------------------------------------------------------- backdrop
+
 /**
- * Snapshot-only edge pressure for a death snail whose entire AABB is left of
- * the view. It shares the public offscreen gap with the host's ambience, so
- * picture and sound rise together as the snail nears the left edge. Only soft
- * tone washes and a corner vignette are drawn: no numbers, bars or words, and
- * the bright hazards, items, poses and glows stay readable in the centre.
+ * Sunny meadow sky. The real Kenney backdrop plate is cover-fitted so its
+ * painted horizon lands on the gameplay ground line; the plate sways on a
+ * low-speed parallax and real cloud sprites drift across the upper sky.
  */
-function drawOffscreenPressure(
+function drawBackdrop(
   ctx: CanvasRenderingContext2D,
-  snapshot: GameSnapshot,
+  cameraX: number,
+  step: number,
+  width: number,
+  height: number,
+  groundScreenY: number,
+  scale: number,
 ): void {
-  if (snapshot.phase !== 'running') {
-    return;
-  }
-  const intensity = offscreenAtmosphereIntensity(snapshot);
-  if (intensity <= 0) {
-    return;
-  }
-  const world = gameData.world;
-  ctx.save();
-
-  // Purple-black pressure rolling in from the left edge where the snail hides.
-  const leftWash = ctx.createLinearGradient(0, 0, world.width, 0);
-  leftWash.addColorStop(0, `rgba(48, 8, 58, ${(0.26 * intensity).toFixed(3)})`);
-  leftWash.addColorStop(0.34, `rgba(38, 12, 56, ${(0.13 * intensity).toFixed(3)})`);
-  leftWash.addColorStop(1, 'rgba(24, 10, 40, 0)');
-  ctx.fillStyle = leftWash;
-  ctx.fillRect(0, 0, world.width, world.height);
-
-  // Sickly green sliver echoing the snail's own aura, kept close to the edge.
-  const sliverWidth = Math.min(2.8, world.width * 0.18);
-  const sliver = ctx.createLinearGradient(0, 0, sliverWidth, 0);
-  sliver.addColorStop(0, `rgba(104, 255, 192, ${(0.13 * intensity).toFixed(3)})`);
-  sliver.addColorStop(1, 'rgba(104, 255, 192, 0)');
-  ctx.fillStyle = sliver;
-  ctx.fillRect(0, 0, sliverWidth, world.height);
-
-  // Corner vignette focused away from the runner's central play area.
-  const centreX = world.width * 0.58;
-  const centreY = world.height * 0.5;
-  const vignette = ctx.createRadialGradient(
-    centreX,
-    centreY,
-    world.height * 0.24,
-    centreX,
-    centreY,
-    world.height * 0.86,
+  const art = getArt();
+  const plate = art.background;
+  const horizonSrc = plate.naturalHeight * 0.625;
+  const belowSrc = plate.naturalHeight - horizonSrc;
+  // Extra width headroom lets the plate sway without ever exposing a side.
+  const plateScale = Math.max(
+    (width * 1.12) / plate.naturalWidth,
+    groundScreenY / (horizonSrc * 0.97),
+    (height - groundScreenY) / (belowSrc * 0.97),
   );
-  vignette.addColorStop(0, 'rgba(9, 4, 20, 0)');
-  vignette.addColorStop(0.62, `rgba(9, 4, 20, ${(0.1 * intensity).toFixed(3)})`);
-  vignette.addColorStop(1, `rgba(8, 3, 18, ${(0.36 * intensity).toFixed(3)})`);
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, world.width, world.height);
+  const plateW = plate.naturalWidth * plateScale;
+  const sway = -Math.sin(cameraX * 0.045) * width * 0.035;
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(
+    plate,
+    (width - plateW) / 2 + sway,
+    groundScreenY - horizonSrc * plateScale,
+    plateW,
+    plate.naturalHeight * plateScale,
+  );
+  ctx.restore();
 
+  // Warm morning sun in the upper-left and a thin honey haze over the horizon.
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  const reach = Math.max(width, height) * 0.62;
+  const sun = ctx.createRadialGradient(
+    width * 0.1,
+    height * 0.04,
+    0,
+    width * 0.1,
+    height * 0.04,
+    reach,
+  );
+  sun.addColorStop(0, 'rgba(255,250,214,0.46)');
+  sun.addColorStop(0.32, 'rgba(255,241,184,0.16)');
+  sun.addColorStop(0.68, 'rgba(255,232,164,0.04)');
+  sun.addColorStop(1, 'rgba(255,228,150,0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(0, 0, width, height);
+
+  const hazeTop = groundScreenY - Math.max(60, height * 0.22);
+  const haze = ctx.createLinearGradient(0, hazeTop, 0, groundScreenY);
+  haze.addColorStop(0, 'rgba(255,249,224,0)');
+  haze.addColorStop(1, 'rgba(255,249,224,0.15)');
+  ctx.fillStyle = haze;
+  ctx.fillRect(0, hazeTop, width, Math.max(0, groundScreenY - hazeTop));
+  ctx.restore();
+
+  // Real cloud PNGs drift slowly left with camera progress and wrap around.
+  const clouds = [
+    { key: 'cloud1', x: 0.1, y: 0.07, w: 0.16, speed: 0.55, alpha: 0.92 },
+    { key: 'cloud2', x: 0.56, y: 0.03, w: 0.18, speed: 0.4, alpha: 0.88 },
+    { key: 'cloud3', x: 0.82, y: 0.17, w: 0.13, speed: 0.7, alpha: 0.82 },
+    { key: 'cloud1', x: 0.36, y: 0.2, w: 0.11, speed: 0.85, alpha: 0.62 },
+  ] as const;
+  ctx.save();
+  for (const cloud of clouds) {
+    const image = art[cloud.key];
+    const cloudW = width * cloud.w;
+    const cloudH = cloudW * (image.naturalHeight / image.naturalWidth);
+    const span = width + cloudW;
+    const shift = cameraX * scale * 0.04 * cloud.speed + step * 0.012 * cloud.speed;
+    const cloudX = wrap(cloud.x * span - shift, span) - cloudW;
+    const cloudY = Math.max(
+      height * 0.012,
+      Math.min(height * cloud.y, groundScreenY - cloudH - height * 0.03),
+    );
+    ctx.globalAlpha = cloud.alpha;
+    ctx.drawImage(image, cloudX, cloudY, cloudW, cloudH);
+  }
   ctx.restore();
 }
 
-function wrap(value: number, span: number): number {
-  return ((value % span) + span) % span;
-}
-
-function drawSky(ctx: CanvasRenderingContext2D, cameraX: number): void {
-  const world = gameData.world;
-  const sky = ctx.createLinearGradient(0, world.height, 0, 0);
-  sky.addColorStop(0, '#0a0e2a');
-  sky.addColorStop(0.42, '#2a2353');
-  sky.addColorStop(0.72, '#7e3f63');
-  sky.addColorStop(0.9, '#e27a63');
-  sky.addColorStop(1, '#ffbf7a');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, world.width, world.height);
-
-  ctx.fillStyle = '#fff4d6';
-  for (const [starX, starY, radius, alpha] of STARS) {
-    ctx.globalAlpha = alpha;
-    ctx.beginPath();
-    ctx.arc(wrap(starX - cameraX * 0.012, world.width), starY, radius, 0, TAU);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-
-  const sunX = 12.4 - cameraX * 0.006;
-  const sunY = 2.35;
-  if (sunX > -3 && sunX < world.width + 3) {
-    const halo = ctx.createRadialGradient(sunX, sunY, 0.1, sunX, sunY, 2.5);
-    halo.addColorStop(0, 'rgba(255, 225, 160, 0.9)');
-    halo.addColorStop(0.35, 'rgba(255, 176, 108, 0.35)');
-    halo.addColorStop(1, 'rgba(255, 150, 100, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, 2.5, 0, TAU);
-    ctx.fill();
-
-    ctx.fillStyle = '#ffe6ae';
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, 0.62, 0, TAU);
-    ctx.fill();
-
-    // Retro horizontal bands across the low sun.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, 0.62, 0, TAU);
-    ctx.clip();
-    ctx.fillStyle = 'rgba(126, 63, 99, 0.72)';
-    for (let band = 0; band < 4; band += 1) {
-      ctx.fillRect(sunX - 0.8, sunY - 0.26 + band * 0.17, 1.6, 0.04 + band * 0.012);
-    }
-    ctx.restore();
-  }
-}
-
-interface HillLayer {
-  readonly parallax: number;
-  readonly color: string;
-  readonly height: (worldX: number) => number;
-}
-
-const HILL_LAYERS: readonly HillLayer[] = [
-  {
-    parallax: 0.1,
-    color: '#27224d',
-    height: (worldX) =>
-      1.75 + 0.95 * (0.5 + 0.5 * Math.sin(worldX * 0.62)) + 0.35 * Math.sin(worldX * 1.55 + 0.7),
-  },
-  {
-    parallax: 0.22,
-    color: '#1b1839',
-    height: (worldX) =>
-      0.95 + 0.72 * (0.5 + 0.5 * Math.sin(worldX * 1.02 + 1.3)) + 0.22 * Math.sin(worldX * 2.4 + 0.4),
-  },
-  {
-    parallax: 0.42,
-    color: '#13122c',
-    height: (worldX) =>
-      0.32 + 0.42 * (0.5 + 0.5 * Math.sin(worldX * 1.7 + 2.2)) + 0.13 * Math.sin(worldX * 3.6),
-  },
-];
-
-function drawHills(ctx: CanvasRenderingContext2D, cameraX: number): void {
-  const width = gameData.world.width;
-  for (const layer of HILL_LAYERS) {
-    const offset = cameraX * layer.parallax;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    for (let x = 0; x <= width + 0.001; x += 0.2) {
-      ctx.lineTo(x, Math.max(0.05, layer.height(x + offset)));
-    }
-    ctx.lineTo(width, 0);
-    ctx.closePath();
-    ctx.fillStyle = layer.color;
-    ctx.fill();
-  }
-}
-
-function hash01(seed: number): number {
-  let x = Math.imul(seed ^ (seed >>> 15), 2246822519);
-  x = Math.imul(x ^ (x >>> 13), 3266489917);
-  x ^= x >>> 16;
-  return (x >>> 0) / 4294967296;
-}
+// ---------------------------------------------------------------- ground
 
 interface GroundSpan {
   readonly start: number;
   readonly end: number;
 }
 
-function groundSpans(pits: readonly PitObstacleSnapshot[], cameraX: number): GroundSpan[] {
-  const width = gameData.world.width;
+function groundSpans(
+  pits: readonly Extract<ObstacleSnapshot, { kind: 'pit' }>[],
+  cameraX: number,
+  viewMin: number,
+  viewMax: number,
+): GroundSpan[] {
   const spans: GroundSpan[] = [];
-  let cursor = 0;
+  let cursor = viewMin;
   const gaps = pits
     .map((pit) => ({ left: pit.left - cameraX, right: pit.right - cameraX }))
-    .filter((gap) => gap.right > 0 && gap.left < width)
+    .filter((gap) => gap.right > viewMin && gap.left < viewMax)
     .sort((a, b) => a.left - b.left);
   for (const gap of gaps) {
-    const left = Math.max(0, Math.min(width, gap.left));
-    const right = Math.max(0, Math.min(width, gap.right));
+    const left = Math.max(viewMin, gap.left);
+    const right = Math.min(viewMax, gap.right);
+    if (right <= cursor) {
+      continue;
+    }
     if (left > cursor) {
       spans.push({ start: cursor, end: left });
     }
     cursor = Math.max(cursor, right);
   }
-  if (cursor < width) {
-    spans.push({ start: cursor, end: width });
+  if (cursor < viewMax) {
+    spans.push({ start: cursor, end: viewMax });
   }
   return spans;
 }
 
-function inGap(x: number, pits: readonly PitObstacleSnapshot[], cameraX: number): boolean {
-  return pits.some((pit) => {
-    const left = pit.left - cameraX;
-    const right = pit.right - cameraX;
-    return x >= left - 0.04 && x <= right + 0.04;
-  });
-}
-
 function drawGround(
   ctx: CanvasRenderingContext2D,
-  cameraX: number,
-  obstacles: readonly ObstacleSnapshot[],
+  snapshot: GameSnapshot,
+  viewMinX: number,
+  viewMaxX: number,
 ): void {
-  const width = gameData.world.width;
-  const left = cameraX;
-  const right = cameraX + width;
+  const { cameraX, obstacles, step } = snapshot;
   const pits = obstacles.filter(
-    (obstacle): obstacle is PitObstacleSnapshot => obstacle.kind === 'pit',
+    (obstacle): obstacle is Extract<ObstacleSnapshot, { kind: 'pit' }> =>
+      obstacle.kind === 'pit',
   );
-  const spans = groundSpans(pits, cameraX);
+  const spans = groundSpans(pits, cameraX, viewMinX, viewMaxX);
 
-  // A soft dark band just above y = 0 makes the baseline read as a floor.
-  const ground = ctx.createLinearGradient(0, 0.32, 0, 0);
-  ground.addColorStop(0, 'rgba(15, 19, 45, 0)');
-  ground.addColorStop(1, '#141229');
-  ctx.fillStyle = ground;
   for (const span of spans) {
-    ctx.fillRect(span.start, 0, span.end - span.start, 0.32);
-  }
-
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#ffcf7d';
-  ctx.lineWidth = 0.035;
-  for (const span of spans) {
+    ctx.save();
     ctx.beginPath();
-    ctx.moveTo(span.start, 0.018);
-    ctx.lineTo(span.end, 0.018);
-    ctx.stroke();
-  }
+    ctx.rect(span.start, -GROUND_DEPTH, span.end - span.start, GROUND_DEPTH);
+    ctx.clip();
 
-  // Low grass tufts; their pattern is fixed to world positions and scrolls with the camera.
-  const cell = 0.5;
-  for (let i = Math.floor(left / cell) - 1; i <= Math.ceil(right / cell) + 1; i += 1) {
-    const viewX = i * cell - left;
-    if (viewX < -0.4 || viewX > width + 0.4 || inGap(viewX, pits, cameraX)) {
-      continue;
+    // Soil rows under the grassy top row. The pattern is phase-locked to the
+    // world grid, so it scrolls with the camera instead of shimmering.
+    for (let topY = -TILE; topY > -GROUND_DEPTH; topY -= TILE) {
+      fillTileRow(ctx, 'grassFill', span.start, span.end, topY, cameraX);
     }
-    const hash = hash01(i * 7919 + 17);
-    if (hash < 0.35) {
-      continue;
-    }
-    const height = 0.05 + hash * 0.1;
-    const lean = (hash01(i * 104729 + 3) - 0.5) * 0.08;
-    ctx.strokeStyle = 'rgba(124, 196, 148, 0.55)';
-    ctx.lineWidth = 0.022;
-    ctx.beginPath();
-    ctx.moveTo(viewX, 0.02);
-    ctx.quadraticCurveTo(viewX + lean * 0.5, 0.02 + height * 0.6, viewX + lean, 0.02 + height);
-    ctx.stroke();
-  }
 
-  // One tick per metre (taller every 5 m): an unambiguous, scrolling position reference.
-  for (let metre = Math.floor(left) - 1; metre <= Math.ceil(right) + 1; metre += 1) {
-    const x = metre - left;
-    if (x < -0.1 || x > width + 0.1 || inGap(x, pits, cameraX)) {
-      continue;
+    fillTileRow(ctx, 'grassMid', span.start, span.end, 0, cameraX);
+
+    // A rounded Kenney edge tile finishes every real cliff lip. Viewport
+    // edges are not cliffs, so only edges that fall inside the view get one.
+    if (span.start > viewMinX + 0.0001) {
+      drawTile(ctx, 'grassLeft', span.start, 0, TILE, TILE);
     }
-    const major = ((metre % 5) + 5) % 5 === 0;
-    ctx.strokeStyle = major ? 'rgba(255, 236, 190, 0.75)' : 'rgba(255, 222, 170, 0.32)';
-    ctx.lineWidth = major ? 0.04 : 0.026;
-    ctx.beginPath();
-    ctx.moveTo(x, 0.02);
-    ctx.lineTo(x, major ? 0.3 : 0.14);
-    ctx.stroke();
+    if (span.end < viewMaxX - 0.0001) {
+      drawTile(ctx, 'grassRight', span.end - TILE, 0, TILE, TILE);
+    }
+    ctx.restore();
   }
 
   for (const pit of pits) {
-    drawPit(ctx, pit, cameraX);
+    drawPit(ctx, pit, cameraX, step);
   }
 }
 
-function drawPit(ctx: CanvasRenderingContext2D, pit: PitObstacleSnapshot, cameraX: number): void {
-  const width = gameData.world.width;
+/** Small decorative PNG tufts placed on safe ground, tied to world positions. */
+function drawGroundDecor(
+  ctx: CanvasRenderingContext2D,
+  snapshot: GameSnapshot,
+  viewMinX: number,
+  viewMaxX: number,
+): void {
+  const { cameraX, obstacles, items } = snapshot;
+  const cell = 1.15;
+  const first = Math.floor((cameraX + viewMinX) / cell) - 1;
+  const last = Math.ceil((cameraX + viewMaxX) / cell) + 1;
+  for (let index = first; index <= last; index += 1) {
+    const pick = hash01(index * 2654435761 + 97);
+    if (pick < 0.42) {
+      continue;
+    }
+    const worldX = index * cell + (hash01(index * 7919 + 13) - 0.5) * 0.5;
+    const viewX = worldX - cameraX;
+    if (viewX < viewMinX - 0.6 || viewX > viewMaxX + 0.6) {
+      continue;
+    }
+    let blocked = false;
+    for (const obstacle of obstacles) {
+      if (worldX > obstacle.left - 0.55 && worldX < obstacle.right + 0.55) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) {
+      for (const item of items) {
+        if (worldX > item.left - 0.4 && worldX < item.right + 0.4) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (blocked) {
+      continue;
+    }
+    const kind = hash01(index * 15485863 + 5);
+    const flip = hash01(index * 31 + 3) > 0.5;
+    if (kind < 0.5) {
+      drawSpriteBottom(ctx, 'plant', viewX, 0.01, 0.34, 0.4, { flipX: flip });
+    } else if (kind < 0.8) {
+      drawSpriteBottom(ctx, 'bush', viewX, 0.01, 0.68, 0.34);
+    } else {
+      drawSpriteBottom(ctx, 'plantPurple', viewX, 0.01, 0.44, 0.22, { flipX: flip });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- pit + lava
+
+function drawPit(
+  ctx: CanvasRenderingContext2D,
+  pit: Extract<ObstacleSnapshot, { kind: 'pit' }>,
+  cameraX: number,
+  step: number,
+): void {
   const left = pit.left - cameraX;
   const right = pit.right - cameraX;
-  if (right <= 0 || left >= width) {
-    return;
-  }
-  const clippedLeft = Math.max(0, left);
-  const clippedRight = Math.min(width, right);
+  const width = right - left;
   ctx.save();
+  // The opening is exactly the logical gap [left, right]: no warning stripe,
+  // lip block or lava tile is allowed to narrow or widen the visible gap.
   ctx.beginPath();
-  ctx.rect(clippedLeft, 0, Math.max(0, clippedRight - clippedLeft), 0.52);
+  ctx.rect(left, -GROUND_DEPTH, width, GROUND_DEPTH);
   ctx.clip();
 
-  // The abyss rises slightly above the baseline so the break in the ground
-  // reads clearly; only the ground itself is ever collidable.
-  const abyss = ctx.createLinearGradient(0, 0.52, 0, 0);
-  abyss.addColorStop(0, 'rgba(9, 6, 22, 0)');
-  abyss.addColorStop(0.3, 'rgba(9, 6, 22, 0.72)');
-  abyss.addColorStop(0.62, '#080616');
-  abyss.addColorStop(1, '#010108');
-  ctx.fillStyle = abyss;
-  ctx.fillRect(left, 0, right - left, 0.52);
+  // Warm cavity: honey-red at the rim, glowing orange toward the lava. It is
+  // deliberately never a purple-black abyss.
+  const cavity = ctx.createLinearGradient(0, 0, 0, -GROUND_DEPTH);
+  cavity.addColorStop(0, '#7a2a18');
+  cavity.addColorStop(0.3, '#b34318');
+  cavity.addColorStop(0.62, '#f07a20');
+  cavity.addColorStop(0.86, '#ffb63a');
+  cavity.addColorStop(1, '#ffe07a');
+  ctx.fillStyle = cavity;
+  ctx.fillRect(left, -GROUND_DEPTH, width, GROUND_DEPTH);
 
-  // Jagged hazard lip along both edges of the gap.
-  ctx.fillStyle = '#ff8a5c';
-  for (const edge of [left, right]) {
-    const dir = edge === left ? 1 : -1;
+  // Warm bounce light pooling at the bottom of the crack.
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  const bounce = ctx.createRadialGradient(
+    (left + right) / 2,
+    -0.95,
+    0.05,
+    (left + right) / 2,
+    -0.95,
+    Math.max(1.4, width * 0.62),
+  );
+  bounce.addColorStop(0, 'rgba(255,224,120,0.78)');
+  bounce.addColorStop(0.45, 'rgba(255,154,52,0.34)');
+  bounce.addColorStop(1, 'rgba(255,120,30,0)');
+  ctx.fillStyle = bounce;
+  ctx.fillRect(left, -GROUND_DEPTH, width, GROUND_DEPTH);
+  ctx.restore();
+
+  // Inner side walls catch less light, which gives the pit its depth while
+  // staying in the warm red-brown family.
+  const leftWall = ctx.createLinearGradient(left, 0, left + 0.34, 0);
+  leftWall.addColorStop(0, 'rgba(72,22,12,0.62)');
+  leftWall.addColorStop(1, 'rgba(72,22,12,0)');
+  ctx.fillStyle = leftWall;
+  ctx.fillRect(left, -GROUND_DEPTH, 0.34, GROUND_DEPTH);
+  const rightWall = ctx.createLinearGradient(right, 0, right - 0.34, 0);
+  rightWall.addColorStop(0, 'rgba(72,22,12,0.62)');
+  rightWall.addColorStop(1, 'rgba(72,22,12,0)');
+  ctx.fillStyle = rightWall;
+  ctx.fillRect(right - 0.34, -GROUND_DEPTH, 0.34, GROUND_DEPTH);
+
+  // Animated-looking lava from two real Kenney tiles: a flat bright flow sheet
+  // behind, then wave-topped lava in front. Both only slide by a few pixels.
+  const bob = Math.sin(step * 0.07) * 0.025;
+  const slide = Math.sin(step * 0.045 + 1.3) * 0.07;
+  const flowTop = -0.7 + bob * 0.5;
+  for (let x = left - TILE + slide * 0.5; x < right; x += TILE) {
+    drawTile(ctx, 'lavaFlow', x, flowTop, TILE, TILE);
+  }
+  const topY = -0.24 + bob;
+  for (let x = left - TILE + slide; x < right; x += TILE) {
+    drawTile(ctx, 'lavaTop', x, topY, TILE, TILE);
+  }
+
+  // Hot surface sheen so the lava reads as the brightest part of the frame.
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  const sheen = ctx.createLinearGradient(0, -0.62, 0, -GROUND_DEPTH);
+  sheen.addColorStop(0, 'rgba(255,236,150,0.34)');
+  sheen.addColorStop(0.5, 'rgba(255,180,60,0.12)');
+  sheen.addColorStop(1, 'rgba(255,140,30,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(left, -GROUND_DEPTH, width, GROUND_DEPTH - 0.62);
+  ctx.restore();
+
+  // Embers and sparks rise from the lava, deterministic in step and pit x.
+  const seedBase = Math.round(pit.left * 97);
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  for (let index = 0; index < 14; index += 1) {
+    const h1 = hash01(seedBase + index * 1013 + 7);
+    const h2 = hash01(index * 7919 + seedBase * 3 + 11);
+    const rise = wrap(step * 0.012 + h1 * 1.7 + index * 0.21, 1);
+    const ex =
+      left + (0.06 + h2 * 0.88) * width + Math.sin(step * 0.05 + index * 1.3) * 0.04;
+    const ey = -0.58 + rise * 0.56;
+    const alpha = (1 - rise) * 0.9;
+    const radius = 0.018 + 0.022 * h2;
+    if (index % 3 === 0) {
+      const flare = ctx.createRadialGradient(ex, ey, 0, ex, ey, radius * 4.2);
+      flare.addColorStop(0, `rgba(255,236,150,${(alpha * 0.7).toFixed(3)})`);
+      flare.addColorStop(1, 'rgba(255,160,50,0)');
+      ctx.fillStyle = flare;
+      ctx.beginPath();
+      ctx.arc(ex, ey, radius * 4.2, 0, TAU);
+      ctx.fill();
+    }
+    ctx.fillStyle = `rgba(255,244,190,${alpha.toFixed(3)})`;
     ctx.beginPath();
-    ctx.moveTo(edge, 0.24);
-    ctx.lineTo(edge + dir * 0.16, 0.24);
-    ctx.lineTo(edge, 0.04);
-    ctx.closePath();
+    ctx.arc(ex, ey, radius, 0, TAU);
     ctx.fill();
   }
+  ctx.restore();
 
-  // Ember glints deep in the gap.
-  ctx.strokeStyle = 'rgba(255, 125, 92, 0.42)';
-  ctx.lineWidth = 0.022;
-  ctx.lineCap = 'round';
-  for (let i = 1; i <= 3; i += 1) {
-    const x = left + ((right - left) * i) / 4;
-    ctx.beginPath();
-    ctx.moveTo(x - 0.07, 0.1);
-    ctx.lineTo(x, 0.045);
-    ctx.lineTo(x + 0.07, 0.1);
-    ctx.stroke();
-  }
+  // A few warm glints just under the grassy lips.
+  sparkle(ctx, left + 0.12, -0.16, 0.075, 'rgba(255,232,160,0.85)');
+  sparkle(ctx, right - 0.16, -0.24, 0.06, 'rgba(255,232,160,0.78)');
+  sparkle(ctx, left + 0.28, -0.38, 0.045, 'rgba(255,246,205,0.7)');
+
   ctx.restore();
 }
 
+/** Additive orange bounce that licks the grass lips around every visible pit. */
+function drawPitLight(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
+  const worldWidth = gameData.world.width;
+  for (const obstacle of snapshot.obstacles) {
+    if (obstacle.kind !== 'pit') {
+      continue;
+    }
+    const left = obstacle.left - snapshot.cameraX;
+    const right = obstacle.right - snapshot.cameraX;
+    if (right < -2 || left > worldWidth + 2) {
+      continue;
+    }
+    const cx = (left + right) / 2;
+    const radius = Math.max(1.8, (right - left) * 0.62);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.translate(cx, -0.35);
+    ctx.scale(1, 0.5);
+    const glow = ctx.createRadialGradient(0, 0, radius * 0.12, 0, 0, radius);
+    glow.addColorStop(0, 'rgba(255,214,110,0.42)');
+    glow.addColorStop(0.42, 'rgba(255,158,58,0.24)');
+    glow.addColorStop(0.74, 'rgba(255,132,40,0.08)');
+    glow.addColorStop(1, 'rgba(255,120,30,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ---------------------------------------------------------------- obstacles
+
 function drawObstacles(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
   const worldWidth = gameData.world.width;
+  const margin = 1.0;
   for (const obstacle of snapshot.obstacles) {
     if (obstacle.kind === 'pit') {
       continue;
     }
     const viewLeft = obstacle.left - snapshot.cameraX;
     const viewRight = obstacle.right - snapshot.cameraX;
-    if (viewRight < -0.5 || viewLeft > worldWidth + 0.5) {
+    if (viewRight < -margin || viewLeft > worldWidth + margin) {
       continue;
     }
     if (obstacle.kind === 'low') {
@@ -423,102 +670,92 @@ function drawObstacles(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): v
   }
 }
 
+/**
+ * A low obstacle member is a dense red-mushroom thicket filling its closed
+ * collision box. Two overlapping sprites per 1.2 m member cover the full width
+ * and reach just under the 0.8 m top without ever painting a taller silhouette.
+ */
 function drawLowObstacle(
   ctx: CanvasRenderingContext2D,
-  obstacle: LowObstacleSnapshot,
+  obstacle: Extract<ObstacleSnapshot, { kind: 'low' }>,
   viewLeft: number,
 ): void {
   const { width, height } = obstacle;
-  // Solid crimson barrier occupying the full ground box [left,right] x [0,height].
-  const body = ctx.createLinearGradient(0, 0, 0, height);
-  body.addColorStop(0, '#ff8a5c');
-  body.addColorStop(0.28, '#e04458');
-  body.addColorStop(1, '#711e3e');
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(viewLeft, 0, width, height);
-  ctx.clip();
-  ctx.fillStyle = body;
-  ctx.fillRect(viewLeft, 0, width, height);
+  const mirror = hash01(Math.round(obstacle.left * 1000) + 911) > 0.5;
+  const tallH = Math.min(height * 0.99, width * 0.74 / artAspect('shroomTall'));
+  const tallW = tallH * artAspect('shroomTall');
+  const tinyH = Math.min(height * 0.68, width * 0.62 / artAspect('shroomTiny'));
+  const tinyW = tinyH * artAspect('shroomTiny');
 
-  // Diagonal warning stripes stay inside the closed collision rectangle.
-  ctx.strokeStyle = 'rgba(255, 224, 150, 0.6)';
-  ctx.lineWidth = 0.09;
-  for (let x = viewLeft - height; x <= viewLeft + width + height; x += 0.3) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x + height, height);
-    ctx.stroke();
-  }
+  // Soft mossy contact shade glues the thicket to the ground line.
+  ctx.save();
+  ctx.fillStyle = 'rgba(24, 76, 38, 0.26)';
+  ctx.beginPath();
+  ctx.ellipse(viewLeft + width / 2, 0.025, width * 0.58, 0.075, 0, 0, TAU);
+  ctx.fill();
   ctx.restore();
 
-  // Bright top lip makes the jump-over height legible.
-  ctx.fillStyle = '#ffe08a';
-  ctx.fillRect(viewLeft, Math.max(0, height - 0.075), width, 0.075);
-  ctx.strokeStyle = 'rgba(255, 243, 214, 0.9)';
-  ctx.lineWidth = 0.028;
-  ctx.strokeRect(viewLeft, 0, width, height);
+  const tallCenter = mirror
+    ? viewLeft + width - width * 0.015 - tallW / 2
+    : viewLeft + width * 0.015 + tallW / 2;
+  const tinyCenter = mirror
+    ? viewLeft + width * 0.012 + tinyW / 2
+    : viewLeft + width - width * 0.012 - tinyW / 2;
+  drawSpriteBottom(ctx, 'shroomTall', tallCenter, 0.005, tallW, tallH, { flipX: mirror });
+  drawSpriteBottom(ctx, 'shroomTiny', tinyCenter, 0.012, tinyW, tinyH);
 }
 
+/**
+ * A high obstacle member hangs a real iron chain from the world top and a
+ * heavy chained weight at the bottom, with the weight's visible bottom pixel
+ * row placed exactly on obstacle.bottom (the crouch clearance line).
+ */
 function drawHighObstacle(
   ctx: CanvasRenderingContext2D,
-  obstacle: HighObstacleSnapshot,
+  obstacle: Extract<ObstacleSnapshot, { kind: 'high' }>,
   viewLeft: number,
 ): void {
-  const { width } = obstacle;
-  const bottom = obstacle.bottom;
-  const top = Math.min(gameData.world.height, obstacle.top);
-  const height = top - bottom;
-  if (!(height > 0)) {
+  const { width, bottom } = obstacle;
+  const top = Math.min(gameData.world.height + CHAIN_LINK, obstacle.top);
+  if (!(top > bottom)) {
     return;
   }
-  // Hanging steel-violet slab from the top edge; its lower edge is the clearance.
-  const body = ctx.createLinearGradient(0, top, 0, bottom);
-  body.addColorStop(0, '#11142f');
-  body.addColorStop(0.55, '#1b3c57');
-  body.addColorStop(1, '#2b7b88');
-  ctx.fillStyle = body;
-  ctx.fillRect(viewLeft, bottom, width, height);
+  const centerX = viewLeft + width / 2;
 
-  // Panel seams reinforce that this obstacle hangs from above.
-  ctx.strokeStyle = 'rgba(120, 230, 240, 0.22)';
-  ctx.lineWidth = 0.03;
-  for (const fraction of [0.33, 0.66]) {
-    const x = viewLeft + width * fraction;
-    ctx.beginPath();
-    ctx.moveTo(x, bottom + 0.12);
-    ctx.lineTo(x, top);
-    ctx.stroke();
-  }
-  for (let y = bottom + 0.9; y < top; y += 1.4) {
-    ctx.beginPath();
-    ctx.moveTo(viewLeft, y);
-    ctx.lineTo(viewLeft + width, y);
-    ctx.stroke();
-  }
+  // Soft contact shadow below the hanging weight and a warm halo behind it.
+  ctx.save();
+  ctx.fillStyle = 'rgba(22, 78, 44, 0.14)';
+  ctx.beginPath();
+  ctx.ellipse(centerX, 0.02, width * 0.5, 0.06, 0, 0, TAU);
+  ctx.fill();
+  const haloY = bottom + width * 0.5;
+  const haloRadius = width * 1.9;
+  const halo = ctx.createRadialGradient(centerX, haloY, width * 0.12, centerX, haloY, haloRadius);
+  halo.addColorStop(0, 'rgba(255,210,132,0.26)');
+  halo.addColorStop(0.5, 'rgba(255,186,106,0.11)');
+  halo.addColorStop(1, 'rgba(255,170,90,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(centerX, haloY, haloRadius, 0, TAU);
+  ctx.fill();
+  ctx.restore();
 
-  // Bright cyan underside marks the crouch-under opening.
-  ctx.fillStyle = '#7cf2f3';
-  ctx.fillRect(viewLeft, bottom, width, 0.085);
-  ctx.fillStyle = 'rgba(124, 242, 243, 0.35)';
-  ctx.fillRect(viewLeft + 0.08, bottom + 0.085, width - 0.16, 0.055);
-
-  // Small downward hazard notches stay inside the solid box.
-  ctx.fillStyle = 'rgba(255, 224, 150, 0.72)';
-  for (let i = 0; i < 3; i += 1) {
-    const cx = viewLeft + (width * (i + 0.5)) / 3;
-    ctx.beginPath();
-    ctx.moveTo(cx - 0.075, bottom + 0.2);
-    ctx.lineTo(cx + 0.075, bottom + 0.2);
-    ctx.lineTo(cx, bottom + 0.11);
-    ctx.closePath();
-    ctx.fill();
+  // Chain links: alpha-trimmed 18x69 px link repeated from the top downward.
+  const chainH = CHAIN_LINK;
+  const chainW = chainH * artAspect('chain');
+  const weightW = width * 0.98;
+  const weightH = weightW / artAspect('weight');
+  let chainTop = top;
+  while (chainTop > bottom + weightH * 0.28) {
+    const tileBottom = Math.max(bottom + weightH * 0.28, chainTop - chainH);
+    drawSpriteBottom(ctx, 'chain', centerX, tileBottom, chainW, chainTop - tileBottom);
+    chainTop = tileBottom;
   }
 
-  ctx.strokeStyle = 'rgba(184, 247, 252, 0.72)';
-  ctx.lineWidth = 0.028;
-  ctx.strokeRect(viewLeft, bottom, width, height);
+  drawSpriteBottom(ctx, 'weight', centerX, bottom, weightW, weightH);
 }
+
+// ---------------------------------------------------------------- pickups
 
 /** Track pickups currently available; picked ones vanish from the track immediately. */
 function drawItems(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
@@ -547,10 +784,7 @@ function drawItems(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void 
   }
 }
 
-/**
- * Icy-blue slow pickup: a frosted diamond with a six-armed snow crystal and a
- * breathing cyan halo, clearly distinct from the warm/crimson hazards.
- */
+/** Icy blue slow pickup: the real snowBallBig sprite over a breathing blue halo. */
 function drawSlowItem(
   ctx: CanvasRenderingContext2D,
   item: ItemSnapshot,
@@ -559,82 +793,58 @@ function drawSlowItem(
 ): void {
   const cx = viewLeft + item.width / 2;
   const cy = item.bottom + item.height / 2;
-  const size = Math.min(item.width, item.height) * 0.5;
+  const box = Math.min(item.width, item.height);
   const pulse = 0.5 + 0.5 * Math.sin(step * 0.12);
+  const bob = Math.sin(step * 0.09) * 0.03;
+  const haloRadius = box * (1.42 + pulse * 0.14);
 
   ctx.save();
   ctx.translate(cx, cy);
 
-  // Cold halo that breathes with simulated time.
-  const haloRadius = size * (2.0 + pulse * 0.25);
-  const halo = ctx.createRadialGradient(0, 0, size * 0.1, 0, 0, haloRadius);
-  halo.addColorStop(0, `rgba(140, 232, 255, ${(0.46 + pulse * 0.16).toFixed(3)})`);
-  halo.addColorStop(0.45, 'rgba(74, 168, 255, 0.2)');
-  halo.addColorStop(1, 'rgba(40, 110, 230, 0)');
+  // Cold breathing halo keeps the pale snow sprite legible on the bright sky.
+  const halo = ctx.createRadialGradient(0, 0, box * 0.06, 0, 0, haloRadius);
+  halo.addColorStop(0, `rgba(92, 196, 255, ${(0.7 + pulse * 0.14).toFixed(3)})`);
+  halo.addColorStop(0.42, 'rgba(54, 150, 245, 0.3)');
+  halo.addColorStop(0.75, 'rgba(40, 120, 230, 0.1)');
+  halo.addColorStop(1, 'rgba(40, 110, 220, 0)');
   ctx.fillStyle = halo;
   ctx.beginPath();
   ctx.arc(0, 0, haloRadius, 0, TAU);
   ctx.fill();
 
-  // Frosted diamond body inside the item's closed pickup box.
-  const diamond = ctx.createLinearGradient(0, size, 0, -size);
-  diamond.addColorStop(0, '#123f73');
-  diamond.addColorStop(0.48, '#2a8bd0');
-  diamond.addColorStop(1, '#d9fbff');
-  ctx.fillStyle = diamond;
+  // Soft icy-blue core behind the snowball PNG, then the real sprite itself.
+  const core = ctx.createRadialGradient(-box * 0.06, box * 0.05, box * 0.03, 0, 0, box * 0.43);
+  core.addColorStop(0, 'rgba(214, 246, 255, 0.96)');
+  core.addColorStop(0.62, 'rgba(92, 190, 244, 0.92)');
+  core.addColorStop(1, 'rgba(26, 112, 190, 0.86)');
+  ctx.fillStyle = core;
   ctx.beginPath();
-  ctx.moveTo(0, size);
-  ctx.lineTo(size * 0.72, 0);
-  ctx.lineTo(0, -size);
-  ctx.lineTo(-size * 0.72, 0);
-  ctx.closePath();
+  ctx.arc(0, 0, box * 0.41, 0, TAU);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(206, 247, 255, 0.95)';
-  ctx.lineWidth = Math.max(0.022, size * 0.07);
-  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(235, 252, 255, 0.82)';
+  ctx.lineWidth = 0.026;
   ctx.stroke();
 
-  // Six-armed snow crystal.
-  const arm = size * 0.62;
-  ctx.strokeStyle = 'rgba(236, 252, 255, 0.95)';
-  ctx.lineWidth = Math.max(0.02, size * 0.065);
-  ctx.lineCap = 'round';
+  // Dashed frost ring around the icon.
+  ctx.save();
+  ctx.strokeStyle = `rgba(240, 253, 255, ${(0.55 + pulse * 0.25).toFixed(3)})`;
+  ctx.lineWidth = 0.024;
+  ctx.setLineDash([0.055, 0.085]);
+  ctx.lineDashOffset = -step * 0.02;
   ctx.beginPath();
-  for (let i = 0; i < 3; i += 1) {
-    const angle = (i * Math.PI) / 3 + step * 0.004;
-    const dx = Math.cos(angle);
-    const dy = Math.sin(angle);
-    ctx.moveTo(-dx * arm, -dy * arm);
-    ctx.lineTo(dx * arm, dy * arm);
-    for (const direction of [1, -1]) {
-      const tipX = dx * arm * direction;
-      const tipY = dy * arm * direction;
-      const baseX = tipX - dx * arm * 0.34 * direction;
-      const baseY = tipY - dy * arm * 0.34 * direction;
-      for (const side of [1, -1]) {
-        const branchAngle = angle + (side * Math.PI) / 3;
-        ctx.moveTo(baseX, baseY);
-        ctx.lineTo(
-          baseX + Math.cos(branchAngle) * arm * 0.26 * direction,
-          baseY + Math.sin(branchAngle) * arm * 0.26 * direction,
-        );
-      }
-    }
-  }
+  ctx.arc(0, 0, box * 0.56, 0, TAU);
   ctx.stroke();
+  ctx.restore();
 
-  ctx.fillStyle = '#f2feff';
-  ctx.beginPath();
-  ctx.arc(0, 0, Math.max(0.025, size * 0.11), 0, TAU);
-  ctx.fill();
+  drawSpriteCentered(ctx, 'snowball', 0, bob, box * 0.8, Math.sin(step * 0.055) * 0.15);
+
+  sparkle(ctx, -box * 0.62, -box * 0.52, 0.075, 'rgba(236, 252, 255, 0.95)');
+  sparkle(ctx, box * 0.66, -box * 0.37, 0.052, 'rgba(236, 252, 255, 0.9)');
+  sparkle(ctx, box * 0.5, box * 0.59, 0.04, 'rgba(220, 248, 255, 0.82)');
   ctx.restore();
 }
 
-/**
- * Fiery-orange impact pickup: a left-pointing, hex-shouldered ram with two
- * bright chevrons and an amber halo. It is intentionally angular and warm,
- * clearly distinct from the icy-blue diamond/snowflake slow pickup.
- */
+/** Fiery orange knockback pickup: the real fireball sprite over a warm halo. */
 function drawKnockbackItem(
   ctx: CanvasRenderingContext2D,
   item: ItemSnapshot,
@@ -643,75 +853,46 @@ function drawKnockbackItem(
 ): void {
   const cx = viewLeft + item.width / 2;
   const cy = item.bottom + item.height / 2;
-  const size = Math.min(item.width, item.height) * 0.5;
-  const halfHeight = size * 0.86;
-  const halfWidth = size * 0.95;
+  const box = Math.min(item.width, item.height);
   const pulse = 0.5 + 0.5 * Math.sin(step * 0.16 + 1.2);
+  const bob = Math.sin(step * 0.1 + 0.8) * 0.03;
+  const haloRadius = box * (1.42 + pulse * 0.16);
 
   ctx.save();
   ctx.translate(cx, cy);
 
-  // Hot amber halo that breathes with simulated time.
-  const haloRadius = size * (2.0 + pulse * 0.3);
-  const halo = ctx.createRadialGradient(0, 0, size * 0.1, 0, 0, haloRadius);
-  halo.addColorStop(0, `rgba(255, 186, 92, ${(0.46 + pulse * 0.16).toFixed(3)})`);
-  halo.addColorStop(0.45, 'rgba(255, 118, 60, 0.22)');
-  halo.addColorStop(1, 'rgba(210, 60, 40, 0)');
+  const halo = ctx.createRadialGradient(0, 0, box * 0.06, 0, 0, haloRadius);
+  halo.addColorStop(0, `rgba(255, 178, 74, ${(0.7 + pulse * 0.15).toFixed(3)})`);
+  halo.addColorStop(0.42, 'rgba(255, 116, 42, 0.32)');
+  halo.addColorStop(0.75, 'rgba(225, 78, 28, 0.1)');
+  halo.addColorStop(1, 'rgba(215, 70, 24, 0)');
   ctx.fillStyle = halo;
   ctx.beginPath();
   ctx.arc(0, 0, haloRadius, 0, TAU);
   ctx.fill();
 
-  // Angular ram body inside the pickup box, with its point facing left.
-  const body = ctx.createLinearGradient(-halfWidth, 0, halfWidth, 0);
-  body.addColorStop(0, '#fff0b0');
-  body.addColorStop(0.32, '#ffb347');
-  body.addColorStop(0.72, '#e75b2c');
-  body.addColorStop(1, '#8e1f2e');
-  ctx.fillStyle = body;
+  // Deeper orange-red core lets the fireball PNG separate from the pale sky.
+  const core = ctx.createRadialGradient(-box * 0.06, box * 0.05, box * 0.03, 0, 0, box * 0.43);
+  core.addColorStop(0, 'rgba(255, 205, 112, 0.98)');
+  core.addColorStop(0.55, 'rgba(255, 118, 38, 0.95)');
+  core.addColorStop(1, 'rgba(186, 46, 20, 0.9)');
+  ctx.fillStyle = core;
   ctx.beginPath();
-  ctx.moveTo(-halfWidth, 0);
-  ctx.lineTo(-halfWidth * 0.34, halfHeight);
-  ctx.lineTo(halfWidth * 0.58, halfHeight);
-  ctx.lineTo(halfWidth, halfHeight * 0.45);
-  ctx.lineTo(halfWidth, -halfHeight * 0.45);
-  ctx.lineTo(halfWidth * 0.58, -halfHeight);
-  ctx.lineTo(-halfWidth * 0.34, -halfHeight);
-  ctx.closePath();
+  ctx.arc(0, 0, box * 0.41, 0, TAU);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 246, 214, 0.95)';
-  ctx.lineWidth = Math.max(0.022, size * 0.07);
-  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(255, 238, 190, 0.86)';
+  ctx.lineWidth = 0.026;
   ctx.stroke();
 
-  // Two bold left-pointing chevrons read as "knockback" rather than "slow".
-  ctx.strokeStyle = 'rgba(255, 249, 232, 0.96)';
-  ctx.lineWidth = Math.max(0.028, size * 0.12);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (let i = 0; i < 2; i += 1) {
-    const shaft = size * (0.46 - i * 0.42);
-    ctx.beginPath();
-    ctx.moveTo(shaft + size * 0.34, -size * 0.34);
-    ctx.lineTo(shaft - size * 0.2, 0);
-    ctx.lineTo(shaft + size * 0.34, size * 0.34);
-    ctx.stroke();
-  }
+  drawSpriteCentered(ctx, 'fireball', 0, bob, box * 0.84, Math.sin(step * 0.075 + 0.6) * 0.14);
 
-  // Short speed streaks behind the ram, still inside the pickup box.
-  ctx.strokeStyle = `rgba(255, 214, 140, ${(0.5 + pulse * 0.3).toFixed(3)})`;
-  ctx.lineWidth = Math.max(0.018, size * 0.05);
-  ctx.lineCap = 'round';
-  for (let i = 0; i < 3; i += 1) {
-    const y = (i - 1) * size * 0.3;
-    ctx.beginPath();
-    ctx.moveTo(halfWidth + size * 0.04, y);
-    ctx.lineTo(halfWidth + size * 0.24, y);
-    ctx.stroke();
-  }
-
+  sparkle(ctx, -box * 0.62, -box * 0.5, 0.07, 'rgba(255, 246, 206, 0.96)');
+  sparkle(ctx, box * 0.62, -box * 0.36, 0.05, 'rgba(255, 232, 170, 0.92)');
+  sparkle(ctx, box * 0.52, box * 0.56, 0.04, 'rgba(255, 224, 160, 0.86)');
   ctx.restore();
 }
+
+// ---------------------------------------------------------------- runner
 
 function drawRunner(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
   const { player } = snapshot;
@@ -724,13 +905,13 @@ function drawRunner(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void
     ? (gameData.jump.doubleJumpSpeed - player.verticalSpeed) / gameData.jump.gravity
     : 0;
 
-  // Contact shadow stays on the ground and tightens while the runner is in the air.
+  // Soft contact shadow stays on the ground and tightens while the runner is in the air.
   const lift = Math.max(0, footY);
   const shadowScale = Math.max(0.35, 1 - lift * 0.16);
   ctx.save();
-  ctx.fillStyle = `rgba(6, 7, 20, ${(0.45 * shadowScale).toFixed(3)})`;
+  ctx.fillStyle = `rgba(22, 74, 46, ${(0.34 * shadowScale).toFixed(3)})`;
   ctx.beginPath();
-  ctx.ellipse(viewX + 0.03, 0.03, 0.4 * shadowScale, 0.05 * shadowScale, 0, 0, TAU);
+  ctx.ellipse(viewX + 0.02, 0.028, 0.36 * shadowScale, 0.058 * shadowScale, 0, 0, TAU);
   ctx.fill();
   ctx.restore();
 
@@ -742,7 +923,7 @@ function drawRunner(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void
   ctx.translate(viewX, footY);
 
   if (doubleJump) {
-    // Cool burst and a fast full twirl: only the fixed double jump shows this.
+    // Mint burst and a fast full twirl: only the fixed double jump shows this.
     drawDoubleJumpBurst(ctx, snapshot.step, doubleJumpAge);
     if (!player.crouching) {
       const twirl =
@@ -757,97 +938,52 @@ function drawRunner(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void
     drawHoldDrive(ctx, snapshot);
   }
 
-  // Recovering from a hit changes the pose: a mild backward lean for an ordinary
-  // slowdown, and a lower, visibly shaking crouch for a full-stall recovery. Only
-  // grounded standing poses are tilted so airborne arcs and the crouch hitbox
-  // keep their established silhouettes.
-  if (player.recovering && !airborne && !player.crouching) {
-    const fullStall = player.fullStallUsedThisRecovery;
-    const shake = Math.sin(snapshot.step * (fullStall ? 1.65 : 0.9));
-    ctx.rotate((fullStall ? -0.16 : -0.055) + shake * (fullStall ? 0.045 : 0.016));
-    ctx.scale(1, fullStall ? 0.9 : 0.97);
-  }
-
   if (player.crouching) {
-    drawCrouchedRunner(ctx, player.airborne, player.hitbox.height);
+    // Kenney's dedicated duck pose; the visual height follows the tightened box.
+    const crouchHeight =
+      0.54 * (player.hitbox.height / gameData.player.crouchingHeight);
+    drawSpriteBottom(ctx, 'heroDuck', 0, 0, crouchHeight * artAspect('heroDuck'), crouchHeight);
     ctx.restore();
     return;
   }
 
-  const phase = snapshot.distance * 2.6;
-  const flutter = Math.sin(phase * 0.5) * 0.045;
-
-  // Scarf trailing behind the runner.
-  ctx.strokeStyle = '#ff6f61';
-  ctx.lineWidth = 0.1;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-0.08, 0.76);
-  ctx.quadraticCurveTo(-0.3, 0.8 + flutter, -0.52, 0.71 - flutter);
-  ctx.stroke();
-
-  if (airborne) {
-    if (doubleJump) {
-      drawDoubleJumpLeg(ctx, 0);
-      drawDoubleJumpLeg(ctx, 1);
-    } else {
-      drawAirLeg(ctx, player.verticalSpeed, 0);
-      drawAirLeg(ctx, player.verticalSpeed, 1);
-    }
-  } else {
-    drawLeg(ctx, phase, 0);
-    drawLeg(ctx, phase + Math.PI, 1);
-    drawArm(ctx, phase + Math.PI);
+  if (player.recovering && !airborne) {
+    // Hurt face for ordinary recovery, faster complete-stall shake for the
+    // full-stall variant; both stay bottom-anchored to the same foot line.
+    const fullStall = player.fullStallUsedThisRecovery;
+    const shake = Math.sin(snapshot.step * (fullStall ? 1.65 : 0.9));
+    ctx.translate(0, 0.2);
+    ctx.rotate((fullStall ? -0.16 : -0.06) + shake * (fullStall ? 0.055 : 0.02));
+    ctx.translate(0, -0.2);
+    const height = 1.0 * (fullStall ? 0.94 : 0.98);
+    drawSpriteBottom(ctx, 'heroHurt', 0, 0, height * artAspect('heroHurt'), height);
+    ctx.restore();
+    return;
   }
 
-  // Torso and shorts.
-  ctx.fillStyle = '#ffd166';
-  ctx.beginPath();
-  ctx.roundRect(-0.2, 0.38, 0.4, 0.4, 0.12);
-  ctx.fill();
-  ctx.fillStyle = '#ff8c5a';
-  ctx.beginPath();
-  ctx.roundRect(-0.2, 0.38, 0.4, 0.12, 0.08);
-  ctx.fill();
-
   if (airborne) {
-    if (doubleJump) {
-      drawDoubleJumpArm(ctx, 0);
-      drawDoubleJumpArm(ctx, 1);
-    } else {
-      drawAirArm(ctx, player.verticalSpeed, 0);
-      drawAirArm(ctx, player.verticalSpeed, 1);
-    }
-  } else {
-    drawArm(ctx, phase);
+    const height = 1.05;
+    drawSpriteBottom(ctx, 'heroJump', 0, 0, height * artAspect('heroJump'), height);
+    ctx.restore();
+    return;
   }
 
-  // Head with a dark hair cap; total visual height stays within the 1 m standing box.
-  ctx.fillStyle = '#ffe0b8';
-  ctx.beginPath();
-  ctx.arc(0.06, 0.885, 0.115, 0, TAU);
-  ctx.fill();
-
-  ctx.fillStyle = '#2b2140';
-  ctx.beginPath();
-  ctx.arc(0.05, 0.905, 0.115, Math.PI * 0.05, Math.PI * 1.12);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#1d1730';
-  ctx.beginPath();
-  ctx.arc(0.11, 0.9, 0.018, 0, TAU);
-  ctx.fill();
-
+  // Grounded run: the 11 Kenney walk frames advance with real distance, so the
+  // stride slows naturally during recovery and freezes when the run freezes.
+  const frameIndex = Math.floor(Math.max(0, snapshot.distance) * 3) % HERO_WALK_FRAMES.length;
+  const frameKey = HERO_WALK_FRAMES[frameIndex] ?? 'heroWalk01';
+  const height = 1.0;
+  drawSpriteBottom(ctx, frameKey, 0, 0, height * artAspect(frameKey), height);
   ctx.restore();
 }
 
+// ---------------------------------------------------------------- snail
+
 /**
- * Death snail: a small grounded body whose visible silhouette stays inside the
- * closed hitbox from the public snapshot, wrapped in a breathing sickly glow.
- * Every detail derives from snapshot values, so the glow freezes with a caught
- * run while the renderer never touches rule state or clamps the snail onscreen.
+ * Death snail: the real two-frame Kenney snail (purple shell derived by hue
+ * shift), mirrored to chase right and stretched over the closed hitbox so its
+ * visible body grows with hitbox growth. A mint aura and drifting motes stay
+ * derived from snapshot values, so they freeze on caught just like the body.
  */
 function drawSnail(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
   const { snail } = snapshot;
@@ -870,8 +1006,8 @@ function drawSnail(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void 
 
   ctx.save();
 
-  // Sickly green aura, strongest around the shell and breathing with simulated time.
-  const glowRadius = Math.max(w, h) * (1.9 + pulse * 0.25);
+  // Mint-aqua aura, breathing with simulated time.
+  const glowRadius = Math.max(w, h) * (1.8 + pulse * 0.24);
   const glow = ctx.createRadialGradient(
     viewCenter,
     base + h * 0.5,
@@ -880,110 +1016,31 @@ function drawSnail(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void 
     base + h * 0.5,
     glowRadius,
   );
-  glow.addColorStop(0, `rgba(158, 255, 208, ${(0.38 + pulse * 0.16).toFixed(3)})`);
-  glow.addColorStop(0.45, 'rgba(108, 240, 190, 0.17)');
-  glow.addColorStop(1, 'rgba(72, 200, 180, 0)');
+  glow.addColorStop(0, `rgba(116, 255, 220, ${(0.34 + pulse * 0.12).toFixed(3)})`);
+  glow.addColorStop(0.45, 'rgba(74, 218, 198, 0.17)');
+  glow.addColorStop(1, 'rgba(56, 190, 180, 0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
   ctx.ellipse(viewCenter, base + h * 0.5, glowRadius, glowRadius * 0.82, 0, 0, TAU);
   ctx.fill();
 
-  // Cold contact shadow keeps the body glued to the baseline.
-  ctx.fillStyle = 'rgba(4, 8, 18, 0.5)';
+  // Contact shadow keeps the body glued to the baseline.
+  ctx.fillStyle = 'rgba(22, 72, 46, 0.38)';
   ctx.beginPath();
-  ctx.ellipse(viewCenter - w * 0.04, base + h * 0.03, w * 0.5, h * 0.08, 0, 0, TAU);
+  ctx.ellipse(viewCenter - w * 0.03, base + h * 0.035, w * 0.5, h * 0.085, 0, 0, TAU);
   ctx.fill();
 
-  ctx.translate(viewCenter, base);
+  const frameKey: ArtKey = Math.floor(step / 9) % 2 === 0 ? 'snail' : 'snailWalk';
+  const bob = Math.sin(step * 0.21) * h * 0.012;
+  drawSpriteBottom(ctx, frameKey, viewCenter, base + bob, w, h, { flipX: true });
 
-  // Slime foot: the widest part of the body, inside the hitbox.
-  ctx.fillStyle = '#1d4a4c';
-  ctx.beginPath();
-  ctx.ellipse(0, h * 0.16, w * 0.48, h * 0.16, 0, 0, TAU);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(133, 255, 204, 0.55)';
-  ctx.lineWidth = Math.max(0.014, h * 0.025);
-  ctx.beginPath();
-  ctx.ellipse(0, h * 0.16, w * 0.48, h * 0.16, 0, Math.PI * 0.05, Math.PI * 0.95);
-  ctx.stroke();
-
-  // Shell spiral with a cold inner glint.
-  const shellX = -w * 0.06;
-  const shellY = h * 0.53;
-  const shellRadius = h * 0.36;
-  const shell = ctx.createRadialGradient(
-    shellX - shellRadius * 0.35,
-    shellY + shellRadius * 0.35,
-    shellRadius * 0.08,
-    shellX,
-    shellY,
-    shellRadius,
-  );
-  shell.addColorStop(0, '#9df5d0');
-  shell.addColorStop(0.3, '#3d9a94');
-  shell.addColorStop(0.68, '#1b3f5d');
-  shell.addColorStop(1, '#0c1730');
-  ctx.fillStyle = shell;
-  ctx.beginPath();
-  ctx.arc(shellX, shellY, shellRadius, 0, TAU);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(190, 255, 226, 0.8)';
-  ctx.lineWidth = Math.max(0.016, h * 0.032);
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(160, 255, 215, 0.62)';
-  ctx.lineWidth = Math.max(0.012, h * 0.026);
-  ctx.beginPath();
-  const spiralSamples = 32;
-  for (let i = 0; i <= spiralSamples; i += 1) {
-    const progress = i / spiralSamples;
-    const angle = progress * TAU * 1.7;
-    const radius = shellRadius * (0.12 + progress * 0.72);
-    const px = shellX + Math.cos(angle) * radius;
-    const py = shellY + Math.sin(angle) * radius;
-    if (i === 0) {
-      ctx.moveTo(px, py);
-    } else {
-      ctx.lineTo(px, py);
-    }
-  }
-  ctx.stroke();
-
-  // Head and eye stalks reaching up inside the box; the glints are the unmistakable glow.
-  ctx.fillStyle = '#2d6d61';
-  ctx.beginPath();
-  ctx.ellipse(w * 0.31, h * 0.33, w * 0.15, h * 0.2, -0.18, 0, TAU);
-  ctx.fill();
-  ctx.strokeStyle = '#5fc9a6';
-  ctx.lineWidth = Math.max(0.028, h * 0.055);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(w * 0.3, h * 0.42);
-  ctx.lineTo(w * 0.3, h * 0.71);
-  ctx.moveTo(w * 0.38, h * 0.4);
-  ctx.lineTo(w * 0.43, h * 0.64);
-  ctx.stroke();
-
-  const eyePulse = 0.75 + 0.25 * pulse;
-  ctx.fillStyle = `rgba(222, 255, 230, ${eyePulse.toFixed(3)})`;
-  ctx.beginPath();
-  ctx.arc(w * 0.3, h * 0.735, h * 0.055, 0, TAU);
-  ctx.arc(w * 0.43, h * 0.665, h * 0.047, 0, TAU);
-  ctx.fill();
-  ctx.fillStyle = '#0b2428';
-  ctx.beginPath();
-  ctx.arc(w * 0.31, h * 0.735, h * 0.022, 0, TAU);
-  ctx.arc(w * 0.438, h * 0.665, h * 0.019, 0, TAU);
-  ctx.fill();
-
-  // Motes of green light drift upward from the shell (render-only; frozen with the step).
-  for (let i = 0; i < 4; i += 1) {
-    const phase = step * 0.035 + i * 0.27;
-    const rise = ((phase % 1) + 1) % 1;
-    const moteX = shellX + Math.sin(phase * TAU) * w * 0.22 + (i - 1.5) * w * 0.08;
-    // Motes stay inside the closed visible body box so they scale/settle with growth.
-    const moteY = h * 0.62 + rise * h * 0.3;
-    ctx.fillStyle = `rgba(164, 255, 205, ${(0.5 * (1 - rise)).toFixed(3)})`;
+  // Pale mint motes rise over the shell (render-only, frozen with the step).
+  for (let index = 0; index < 4; index += 1) {
+    const phase = step * 0.035 + index * 0.27;
+    const rise = wrap(phase, 1);
+    const moteX = viewCenter + Math.sin(phase * TAU) * w * 0.22 + (index - 1.5) * w * 0.08;
+    const moteY = base + h * (0.45 + rise * 0.4);
+    ctx.fillStyle = `rgba(222, 255, 238, ${(0.5 * (1 - rise)).toFixed(3)})`;
     ctx.beginPath();
     ctx.arc(moteX, moteY, Math.max(0.012, h * 0.025 * (1 - rise * 0.5)), 0, TAU);
     ctx.fill();
@@ -992,10 +1049,175 @@ function drawSnail(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void 
   ctx.restore();
 }
 
+// ---------------------------------------------------------------- effects
+
 /**
- * Subtle mint shimmer over still-protected growth strips. It is attached to the
- * snail's world geometry (not a HUD bar) and disappears once each band expires.
+ * Snapshot-only offscreen catch-up rush: teal-mint airflow at the left edge,
+ * speed lines and fading wake ghosts trailing the real snail position.
  */
+function drawSnailCatchUpRush(
+  ctx: CanvasRenderingContext2D,
+  snapshot: GameSnapshot,
+): void {
+  const state = snapshot.snail.catchUp;
+  if (state === null) {
+    return;
+  }
+  const progress = Math.max(0, Math.min(1, state.progress));
+  const eased = progress * progress * (3 - 2 * progress);
+  const envelope = state.active ? 1 - eased : 0;
+  if (envelope <= 0.001) {
+    return;
+  }
+  const world = gameData.world;
+  const box = snapshot.snail.hitbox;
+  const w = box.width;
+  const h = box.height;
+  const base = box.bottom;
+  const step = snapshot.step;
+  const centerX = snapshot.snail.x - snapshot.cameraX;
+  const centerY = base + h * 0.46;
+  const rush = Math.min(1, 0.6 + Math.min(0.4, state.plannedDistance / 8));
+  const strength = envelope * rush;
+
+  ctx.save();
+
+  // Air pulled in at the left edge.
+  const ribbonWidth = Math.min(
+    world.width * 0.3,
+    Math.max(1.8, w * 1.6) + progress * Math.min(2.2, w * 1.5),
+  );
+  const ribbon = ctx.createLinearGradient(0, 0, ribbonWidth, 0);
+  ribbon.addColorStop(0, `rgba(52, 206, 188, ${(0.2 * strength).toFixed(3)})`);
+  ribbon.addColorStop(0.36, `rgba(84, 214, 194, ${(0.12 * strength).toFixed(3)})`);
+  ribbon.addColorStop(1, 'rgba(84, 196, 190, 0)');
+  ctx.fillStyle = ribbon;
+  ctx.fillRect(0, 0, ribbonWidth, world.height);
+
+  // Fast horizontal ribbons streaming in from the left edge toward the right.
+  const span = Math.min(world.width * 0.38, Math.max(2.4, w * 2.4));
+  const bandHeight = Math.min(world.height * 0.44, Math.max(1.2, h * 1.1));
+  ctx.lineCap = 'round';
+  for (let index = 0; index < 8; index += 1) {
+    const travel = wrap(progress * 1.8 + index * 0.173, 1);
+    const headX = 0.06 + travel * span;
+    const length =
+      (0.3 + (1 - progress) * 0.7) *
+      (1 - index * 0.055) *
+      Math.max(0.8, Math.min(1.5, w));
+    const tailX = Math.max(0, headX - length);
+    if (headX - tailX <= 0.04) {
+      continue;
+    }
+    const phase = wrap(index * 0.618 + step * 0.011, 1);
+    const y = 0.15 + phase * bandHeight;
+    const alpha = (0.18 + 0.28 * (1 - travel)) * strength * (index % 2 === 0 ? 1 : 0.68);
+    if (alpha <= 0.004) {
+      continue;
+    }
+    const lineWidth = Math.max(0.016, Math.min(0.04, h * 0.026));
+    ctx.strokeStyle = `rgba(26, 114, 108, ${Math.min(0.55, alpha * 0.9).toFixed(3)})`;
+    ctx.lineWidth = lineWidth * 2.1;
+    ctx.beginPath();
+    ctx.moveTo(tailX, y);
+    ctx.lineTo(headX, y);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(255, 248, 206, ${Math.min(0.9, alpha * 1.6).toFixed(3)})`;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    ctx.moveTo(tailX, y);
+    ctx.lineTo(headX, y);
+    ctx.stroke();
+  }
+
+  // Small right-pointing chevrons near the left edge.
+  const chevronSpan = Math.min(1.8, world.width * 0.14);
+  for (let index = 0; index < 3; index += 1) {
+    const cx =
+      0.28 +
+      index * chevronSpan * 0.55 +
+      progress * Math.min(1.4, w * 1.7);
+    const cy = 0.34 + index * Math.max(0.18, Math.min(0.34, h * 0.3));
+    const size = Math.max(0.08, Math.min(0.16, h * 0.14));
+    const alpha = (0.34 - index * 0.07) * strength;
+    if (alpha <= 0.005) {
+      continue;
+    }
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = `rgba(20, 104, 100, ${Math.min(0.6, alpha * 1.2).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.025, size * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(cx - size, cy + size);
+    ctx.lineTo(cx + size * 0.45, cy);
+    ctx.lineTo(cx - size, cy - size);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(255, 244, 190, ${Math.min(0.95, alpha * 1.9).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.022, size * 0.34);
+    ctx.beginPath();
+    ctx.moveTo(cx - size, cy + size);
+    ctx.lineTo(cx + size * 0.45, cy);
+    ctx.lineTo(cx - size, cy - size);
+    ctx.stroke();
+  }
+
+  // Soft mint wake ghosts behind the current actual body.
+  const ghostStep = Math.max(0.13, Math.min(0.62, w * 0.34));
+  for (let index = 1; index <= 4; index += 1) {
+    const ghostX = centerX - ghostStep * index * (0.5 + progress * 0.9);
+    if (ghostX < -w * 2.2 || ghostX > world.width + w * 2.2) {
+      continue;
+    }
+    const radius = Math.max(w, h) * (0.52 - index * 0.055);
+    const alpha = (0.19 - index * 0.03) * strength;
+    if (alpha <= 0.004) {
+      continue;
+    }
+    const ghost = ctx.createRadialGradient(
+      ghostX,
+      centerY,
+      radius * 0.08,
+      ghostX,
+      centerY,
+      radius,
+    );
+    ghost.addColorStop(0, `rgba(120, 240, 216, ${alpha.toFixed(3)})`);
+    ghost.addColorStop(0.55, `rgba(78, 208, 192, ${(alpha * 0.58).toFixed(3)})`);
+    ghost.addColorStop(1, 'rgba(66, 180, 180, 0)');
+    ctx.fillStyle = ghost;
+    ctx.beginPath();
+    ctx.ellipse(ghostX, centerY, radius, radius * 0.72, 0, 0, TAU);
+    ctx.fill();
+  }
+
+  // A short forward-leaning wake hugging the body's trailing side.
+  if (centerX > -w * 1.8 && centerX < world.width + w * 1.8) {
+    const wakeWidth = Math.max(0.25, w * (0.55 + progress * 1.45));
+    const wake = ctx.createLinearGradient(
+      centerX - wakeWidth,
+      centerY,
+      centerX,
+      centerY,
+    );
+    wake.addColorStop(0, 'rgba(92, 220, 196, 0)');
+    wake.addColorStop(1, `rgba(190, 255, 226, ${(0.24 * strength).toFixed(3)})`);
+    ctx.fillStyle = wake;
+    ctx.beginPath();
+    ctx.ellipse(
+      centerX - wakeWidth * 0.42,
+      centerY,
+      wakeWidth * 0.72,
+      h * 0.32,
+      0,
+      0,
+      TAU,
+    );
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+/** Mint-gold shimmer over still-protected growth strips, tied to world geometry. */
 function drawGraceBands(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
   const active = snapshot.snail.graceBands.filter((band) => band.remainingSteps > 0);
   if (active.length === 0) {
@@ -1010,7 +1232,7 @@ function drawGraceBands(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): 
   const pulse = 0.5 + 0.5 * Math.sin(snapshot.step * 0.2);
   for (const band of active) {
     for (const region of band.regions) {
-      ctx.fillStyle = `rgba(150, 255, 220, ${(0.035 + 0.03 * pulse).toFixed(3)})`;
+      ctx.fillStyle = `rgba(80, 224, 178, ${(0.17 + 0.07 * pulse).toFixed(3)})`;
       ctx.fillRect(
         region.left - snapshot.cameraX,
         region.bottom,
@@ -1020,10 +1242,20 @@ function drawGraceBands(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): 
     }
   }
   ctx.save();
+  // A deeper mint under-stroke keeps the pale dashed frame readable on grass,
+  // sky and the purple shell alike.
+  ctx.strokeStyle = `rgba(12, 104, 88, ${(0.5 + 0.16 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 0.075;
+  ctx.strokeRect(
+    box.left - snapshot.cameraX,
+    box.bottom + 0.02,
+    box.width,
+    Math.max(0, box.height - 0.04),
+  );
   ctx.setLineDash([0.18, 0.14]);
   ctx.lineDashOffset = -((snapshot.step * 0.025) % 1000);
-  ctx.strokeStyle = `rgba(164, 255, 225, ${(0.18 + 0.12 * pulse).toFixed(3)})`;
-  ctx.lineWidth = 0.035;
+  ctx.strokeStyle = `rgba(255, 250, 222, ${(0.7 + 0.24 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 0.04;
   ctx.strokeRect(
     box.left - snapshot.cameraX,
     box.bottom + 0.02,
@@ -1033,11 +1265,7 @@ function drawGraceBands(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): 
   ctx.restore();
 }
 
-/**
- * Cold blue slow feedback layered over the sickly green snail glow: an icy
- * aura, a dashed frost ring hugging the complete hitbox, and drifting snow
- * crystals. It scales with the same hitbox as the body and only reads snapshot.
- */
+/** Icy-blue slow feedback: stronger blue aura, doubled dashed ring, frost crystals. */
 function drawSnailSlowAura(
   ctx: CanvasRenderingContext2D,
   snapshot: GameSnapshot,
@@ -1070,19 +1298,27 @@ function drawSnailSlowAura(
     base + h * 0.5,
     radius,
   );
-  aura.addColorStop(0, `rgba(108, 210, 255, ${(0.22 + pulse * 0.08).toFixed(3)})`);
-  aura.addColorStop(0.55, 'rgba(72, 150, 255, 0.12)');
-  aura.addColorStop(1, 'rgba(48, 110, 255, 0)');
+  aura.addColorStop(0, `rgba(70, 172, 255, ${(0.32 + pulse * 0.09).toFixed(3)})`);
+  aura.addColorStop(0.55, 'rgba(46, 130, 246, 0.17)');
+  aura.addColorStop(1, 'rgba(38, 110, 236, 0)');
   ctx.fillStyle = aura;
   ctx.beginPath();
   ctx.ellipse(viewCenter, base + h * 0.5, radius, radius * 0.85, 0, 0, TAU);
   ctx.fill();
 
-  // Icy dashed ring on the closed collision box: the same geometry used for rules.
+  // Solid icy-blue under-stroke plus a bright dashed ring on the closed box.
   ctx.save();
+  ctx.strokeStyle = `rgba(20, 104, 200, ${(0.5 + pulse * 0.22).toFixed(3)})`;
+  ctx.lineWidth = Math.max(0.045, Math.max(w, h) * 0.022);
+  ctx.strokeRect(
+    box.left - snapshot.cameraX,
+    box.bottom,
+    box.width,
+    box.height,
+  );
   ctx.setLineDash([Math.max(0.12, h * 0.09), Math.max(0.08, h * 0.06)]);
   ctx.lineDashOffset = -((step * Math.max(0.12, h * 0.03)) % 1000);
-  ctx.strokeStyle = `rgba(150, 235, 255, ${(0.45 + pulse * 0.25).toFixed(3)})`;
+  ctx.strokeStyle = `rgba(232, 251, 255, ${(0.7 + pulse * 0.24).toFixed(3)})`;
   ctx.lineWidth = Math.max(0.025, Math.max(w, h) * 0.012);
   ctx.strokeRect(
     box.left - snapshot.cameraX,
@@ -1094,12 +1330,12 @@ function drawSnailSlowAura(
 
   // Six-armed frost crystals drift down inside the body box.
   for (let i = 0; i < 5; i += 1) {
-    const phase = (((step * 0.02 + i * 0.173) % 1) + 1) % 1;
+    const phase = wrap(step * 0.02 + i * 0.173, 1);
     const fx = viewCenter + Math.sin(phase * TAU * 1.5 + i) * w * 0.28;
     const fy = base + h * (0.92 - phase * 0.78);
-    const r = Math.max(0.02, Math.min(w, h) * 0.022);
-    ctx.strokeStyle = `rgba(205, 246, 255, ${(0.7 * (1 - phase)).toFixed(3)})`;
-    ctx.lineWidth = Math.max(0.012, r * 0.45);
+    const r = Math.max(0.02, Math.min(w, h) * 0.024);
+    ctx.strokeStyle = `rgba(226, 250, 255, ${(0.8 * (1 - phase)).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.014, r * 0.5);
     ctx.lineCap = 'round';
     ctx.beginPath();
     for (let k = 0; k < 3; k += 1) {
@@ -1116,10 +1352,8 @@ function drawSnailSlowAura(
 const AUTO_THROW_VISUAL_STEPS = 14;
 
 /**
- * Render-only auto-throw: a picked item launches a cyan comet from its pickup
- * spot toward the snail, with a pickup ring at the original spot. The actual
- * hit, slow and growth already happened on the pickup step; this never blocks
- * or delays any rule and only derives its motion from public snapshot fields.
+ * Render-only auto-throw: the picked real icon flies from its pickup spot to
+ * the snail with a spinning flight, glow, trail and pickup burst ring.
  */
 function drawAutoThrows(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
   const step = snapshot.step;
@@ -1139,15 +1373,14 @@ function drawAutoThrows(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): 
       continue;
     }
 
-    // Pickup burst ring remains visible at the track spot even if the snail is
-    // off-screen and the comet leaves the view immediately.
+    // Pickup burst ring remains visible at the track spot.
     const isKnockback = item.kind === 'knockback';
     ctx.save();
     const burstRadius = Math.min(item.width, item.height) * (0.55 + progress * 1.7);
     ctx.strokeStyle = isKnockback
-      ? `rgba(255, 176, 86, ${(0.7 * (1 - progress)).toFixed(3)})`
-      : `rgba(170, 242, 255, ${(0.68 * (1 - progress)).toFixed(3)})`;
-    ctx.lineWidth = 0.05;
+      ? `rgba(255, 146, 50, ${(0.86 * (1 - progress)).toFixed(3)})`
+      : `rgba(34, 144, 228, ${(0.82 * (1 - progress)).toFixed(3)})`;
+    ctx.lineWidth = 0.055;
     ctx.beginPath();
     ctx.arc(fromX, fromY, burstRadius, 0, TAU);
     ctx.stroke();
@@ -1163,30 +1396,30 @@ function drawAutoThrows(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): 
     }
 
     ctx.save();
-    const glowRadius = 0.5;
+    const glowRadius = 0.52;
     const glow = ctx.createRadialGradient(x, y, 0.02, x, y, glowRadius);
     if (isKnockback) {
-      glow.addColorStop(0, 'rgba(255, 242, 202, 0.9)');
-      glow.addColorStop(0.4, 'rgba(255, 150, 74, 0.44)');
-      glow.addColorStop(1, 'rgba(210, 62, 40, 0)');
+      glow.addColorStop(0, 'rgba(255, 232, 150, 0.92)');
+      glow.addColorStop(0.4, 'rgba(255, 136, 40, 0.52)');
+      glow.addColorStop(1, 'rgba(240, 92, 24, 0)');
     } else {
-      glow.addColorStop(0, 'rgba(206, 248, 255, 0.85)');
-      glow.addColorStop(0.4, 'rgba(104, 208, 255, 0.4)');
-      glow.addColorStop(1, 'rgba(64, 140, 255, 0)');
+      glow.addColorStop(0, 'rgba(222, 248, 255, 0.9)');
+      glow.addColorStop(0.4, 'rgba(64, 170, 255, 0.5)');
+      glow.addColorStop(1, 'rgba(36, 120, 240, 0)');
     }
     ctx.fillStyle = glow;
     ctx.beginPath();
     ctx.arc(x, y, glowRadius, 0, TAU);
     ctx.fill();
 
-    // Short trailing streak shows the automatic leftward throw direction.
+    // Short trailing streak shows the automatic throw direction.
     const trailProgress = Math.max(0, progress - 0.3);
     const trailX = fromX + (targetX - fromX) * trailProgress;
     const trailY =
       fromY + (targetY - fromY) * trailProgress + Math.sin(trailProgress * Math.PI) * 0.22;
     ctx.strokeStyle = isKnockback
-      ? `rgba(255, 168, 92, ${(0.6 * (1 - progress * 0.5)).toFixed(3)})`
-      : `rgba(140, 228, 255, ${(0.55 * (1 - progress * 0.5)).toFixed(3)})`;
+      ? `rgba(255, 130, 38, ${(0.82 * (1 - progress * 0.5)).toFixed(3)})`
+      : `rgba(36, 138, 232, ${(0.78 * (1 - progress * 0.5)).toFixed(3)})`;
     ctx.lineWidth = 0.085;
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -1194,27 +1427,23 @@ function drawAutoThrows(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): 
     ctx.lineTo(x, y);
     ctx.stroke();
 
-    ctx.fillStyle = isKnockback ? '#fff2cf' : '#e9fcff';
-    ctx.beginPath();
-    ctx.arc(x, y, 0.12, 0, TAU);
-    ctx.fill();
-    ctx.strokeStyle = isKnockback
-      ? 'rgba(255, 132, 60, 0.95)'
-      : 'rgba(112, 214, 255, 0.9)';
-    ctx.lineWidth = 0.04;
-    ctx.stroke();
+    // The real snowball / fireball PNG spins in flight.
+    const spin = progress * TAU * (isKnockback ? -1.15 : 1.2);
+    drawSpriteCentered(
+      ctx,
+      isKnockback ? 'fireball' : 'snowball',
+      x,
+      y,
+      isKnockback ? 0.36 : 0.34,
+      spin,
+    );
     ctx.restore();
   }
 }
 
 const KNOCKBACK_IMPACT_VISUAL_STEPS = 16;
 
-/**
- * Snapshot-only knockback feedback: a warm shock ring and recoil chevrons
- * trailing off the snail's leading edge show the instant backward push. It
- * scales with the grown hitbox, freezes with a caught run, and never alters
- * rule state or draws a HUD value.
- */
+/** Warm shock rings and recoil chevrons trailing off the snail's leading edge. */
 function drawSnailKnockbackImpact(
   ctx: CanvasRenderingContext2D,
   snapshot: GameSnapshot,
@@ -1246,7 +1475,6 @@ function drawSnailKnockbackImpact(
 
   ctx.save();
 
-  // Warm flash localized on the snail body, matching the knockback item family.
   const flashRadius = Math.max(box.width, box.height) * (0.95 + progress * 0.3);
   const flash = ctx.createRadialGradient(
     centerX,
@@ -1256,23 +1484,22 @@ function drawSnailKnockbackImpact(
     centerY,
     flashRadius,
   );
-  flash.addColorStop(0, `rgba(255, 232, 168, ${(0.3 * alphaScale).toFixed(3)})`);
-  flash.addColorStop(0.5, `rgba(255, 138, 66, ${(0.16 * alphaScale).toFixed(3)})`);
-  flash.addColorStop(1, 'rgba(220, 72, 46, 0)');
+  flash.addColorStop(0, `rgba(255, 226, 146, ${(0.36 * alphaScale).toFixed(3)})`);
+  flash.addColorStop(0.5, `rgba(255, 124, 42, ${(0.22 * alphaScale).toFixed(3)})`);
+  flash.addColorStop(1, 'rgba(220, 72, 26, 0)');
   ctx.fillStyle = flash;
   ctx.beginPath();
   ctx.ellipse(centerX, centerY, flashRadius, flashRadius * 0.85, 0, 0, TAU);
   ctx.fill();
 
-  // Expanding shock rings hug the complete grown box.
   const ringWidth = Math.max(0.03, Math.min(box.width, box.height) * 0.035);
   for (let i = 0; i < 2; i += 1) {
     const ringProgress = Math.min(1, progress + i * 0.22);
-    const ringAlpha = (0.7 - i * 0.28) * fade * strength;
+    const ringAlpha = (0.86 - i * 0.3) * fade * strength;
     if (ringAlpha <= 0.01) {
       continue;
     }
-    ctx.strokeStyle = `rgba(255, 188, 100, ${ringAlpha.toFixed(3)})`;
+    ctx.strokeStyle = `rgba(255, 132, 36, ${ringAlpha.toFixed(3)})`;
     ctx.lineWidth = ringWidth * (1 - i * 0.35);
     ctx.beginPath();
     ctx.ellipse(
@@ -1287,17 +1514,23 @@ function drawSnailKnockbackImpact(
     ctx.stroke();
   }
 
-  // Recoil chevrons point left, trailing off the snail's right edge as the
-  // body is pushed back along the track.
+  // Recoil chevrons point left, trailing off the snail's right edge.
   const chevron = Math.max(0.12, Math.min(box.height * 0.16, 0.75));
-  ctx.strokeStyle = `rgba(255, 244, 210, ${(0.82 * fade * strength).toFixed(3)})`;
-  ctx.lineWidth = Math.max(0.035, chevron * 0.26);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (let i = 0; i < 3; i += 1) {
     const drift = progress * (chevron * 1.6 + box.width * 0.06);
     const tipX = centerX + box.width * 0.5 + chevron * (0.45 + i * 0.85) + drift;
     const tipY = centerY + (i - 1) * chevron * 1.55;
+    ctx.strokeStyle = `rgba(190, 72, 20, ${(0.5 * fade * strength).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.055, chevron * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(tipX + chevron * 0.62, tipY + chevron * 0.72);
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(tipX + chevron * 0.62, tipY - chevron * 0.72);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(255, 246, 210, ${(0.9 * fade * strength).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.035, chevron * 0.26);
     ctx.beginPath();
     ctx.moveTo(tipX + chevron * 0.62, tipY + chevron * 0.72);
     ctx.lineTo(tipX, tipY);
@@ -1308,28 +1541,40 @@ function drawSnailKnockbackImpact(
   ctx.restore();
 }
 
-/** A cold crimson wash over the frozen field once the runner has been caught. */
+/**
+ * Fills the whole visible world rect (already inside the canvas clip) so a
+ * full-screen wash reaches every canvas edge at any aspect ratio instead of
+ * stopping at a fixed inset from the logical field.
+ */
+function fillView(ctx: CanvasRenderingContext2D, view: ViewBounds): void {
+  ctx.fillRect(view.minX, view.minY, view.maxX - view.minX, view.maxY - view.minY);
+}
+
+/** Warm dusk wash over the frozen field once the runner has been caught. */
 function drawCaughtAtmosphere(
   ctx: CanvasRenderingContext2D,
   snapshot: GameSnapshot,
+  view: ViewBounds,
 ): void {
   if (snapshot.phase !== 'caught') {
     return;
   }
   const world = gameData.world;
+  ctx.save();
   const wash = ctx.createRadialGradient(
-    world.width * 0.4,
-    world.height * 0.48,
+    world.width * 0.42,
+    world.height * 0.46,
     1.2,
-    world.width * 0.4,
-    world.height * 0.48,
+    world.width * 0.42,
+    world.height * 0.46,
     world.width * 0.62,
   );
-  wash.addColorStop(0, 'rgba(120, 20, 46, 0.04)');
-  wash.addColorStop(0.6, 'rgba(74, 12, 40, 0.2)');
-  wash.addColorStop(1, 'rgba(20, 4, 22, 0.58)');
+  wash.addColorStop(0, 'rgba(255, 166, 104, 0.04)');
+  wash.addColorStop(0.6, 'rgba(184, 78, 72, 0.2)');
+  wash.addColorStop(1, 'rgba(68, 28, 52, 0.5)');
   ctx.fillStyle = wash;
-  ctx.fillRect(0, 0, world.width, world.height);
+  fillView(ctx, view);
+  ctx.restore();
 }
 
 /**
@@ -1353,17 +1598,17 @@ function drawRecoveryFeedback(ctx: CanvasRenderingContext2D, snapshot: GameSnaps
   ctx.translate(viewX, footY);
 
   if (!fullStall) {
-    const glow = ctx.createRadialGradient(-0.12, 0.06, 0.02, -0.12, 0.06, 0.55);
-    glow.addColorStop(0, 'rgba(255, 196, 110, 0.34)');
-    glow.addColorStop(0.55, 'rgba(255, 143, 92, 0.16)');
-    glow.addColorStop(1, 'rgba(255, 143, 92, 0)');
+    const glow = ctx.createRadialGradient(-0.12, 0.06, 0.02, -0.12, 0.06, 0.62);
+    glow.addColorStop(0, 'rgba(255, 186, 72, 0.48)');
+    glow.addColorStop(0.55, 'rgba(255, 128, 44, 0.2)');
+    glow.addColorStop(1, 'rgba(255, 128, 44, 0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.ellipse(-0.14, 0.07, 0.62, 0.18, 0, 0, TAU);
+    ctx.ellipse(-0.14, 0.07, 0.68, 0.2, 0, 0, TAU);
     ctx.fill();
 
-    ctx.strokeStyle = `rgba(255, 214, 140, ${(0.38 + 0.22 * pulse).toFixed(3)})`;
-    ctx.lineWidth = 0.04;
+    ctx.strokeStyle = `rgba(255, 148, 32, ${(0.62 + 0.24 * pulse).toFixed(3)})`;
+    ctx.lineWidth = 0.048;
     ctx.lineCap = 'round';
     for (let i = 0; i < 3; i += 1) {
       const y = 0.16 + i * 0.16;
@@ -1377,17 +1622,17 @@ function drawRecoveryFeedback(ctx: CanvasRenderingContext2D, snapshot: GameSnaps
     return;
   }
 
-  const pool = ctx.createRadialGradient(-0.16, 0.08, 0.03, -0.16, 0.08, 0.95);
-  pool.addColorStop(0, 'rgba(255, 90, 104, 0.5)');
-  pool.addColorStop(0.45, 'rgba(143, 46, 116, 0.32)');
-  pool.addColorStop(1, 'rgba(72, 26, 96, 0)');
+  const pool = ctx.createRadialGradient(-0.16, 0.08, 0.03, -0.16, 0.08, 1.0);
+  pool.addColorStop(0, 'rgba(255, 66, 92, 0.62)');
+  pool.addColorStop(0.45, 'rgba(214, 42, 112, 0.4)');
+  pool.addColorStop(1, 'rgba(116, 28, 88, 0)');
   ctx.fillStyle = pool;
   ctx.beginPath();
-  ctx.ellipse(-0.18, 0.08, 1.0, 0.26, 0, 0, TAU);
+  ctx.ellipse(-0.18, 0.08, 1.05, 0.28, 0, 0, TAU);
   ctx.fill();
 
-  ctx.strokeStyle = `rgba(255, 123, 122, ${(0.42 + 0.26 * pulse).toFixed(3)})`;
-  ctx.lineWidth = 0.045;
+  ctx.strokeStyle = `rgba(255, 110, 108, ${(0.65 + 0.28 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 0.055;
   ctx.lineCap = 'round';
   for (let i = 0; i < 3; i += 1) {
     const y = 0.08 + i * 0.075;
@@ -1397,8 +1642,8 @@ function drawRecoveryFeedback(ctx: CanvasRenderingContext2D, snapshot: GameSnaps
     ctx.stroke();
   }
 
-  ctx.strokeStyle = `rgba(255, 180, 162, ${(0.4 + 0.3 * pulse).toFixed(3)})`;
-  ctx.lineWidth = 0.034;
+  ctx.strokeStyle = `rgba(255, 170, 156, ${(0.55 + 0.32 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 0.04;
   for (let i = 0; i < 4; i += 1) {
     const y = 0.22 + i * 0.16;
     const drift = ((snapshot.step + i * 5) % 7) * 0.03;
@@ -1409,16 +1654,16 @@ function drawRecoveryFeedback(ctx: CanvasRenderingContext2D, snapshot: GameSnaps
   }
 
   const radius = 0.52 + pulse * 0.07;
-  ctx.strokeStyle = `rgba(185, 241, 255, ${(0.48 + 0.22 * pulse).toFixed(3)})`;
-  ctx.lineWidth = 0.04;
+  ctx.strokeStyle = `rgba(26, 150, 204, ${(0.62 + 0.26 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 0.05;
   for (let i = 0; i < 3; i += 1) {
     const start = -0.5 + i * (TAU / 3) + pulse * 0.16;
     ctx.beginPath();
     ctx.arc(0, 0.5, radius, start, start + 0.72);
     ctx.stroke();
   }
-  ctx.strokeStyle = `rgba(255, 99, 112, ${(0.42 + 0.25 * pulse).toFixed(3)})`;
-  ctx.lineWidth = 0.032;
+  ctx.strokeStyle = `rgba(255, 90, 100, ${(0.62 + 0.3 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 0.038;
   for (let i = 0; i < 3; i += 1) {
     const start = 0.3 + i * (TAU / 3) - pulse * 0.1;
     ctx.beginPath();
@@ -1427,8 +1672,8 @@ function drawRecoveryFeedback(ctx: CanvasRenderingContext2D, snapshot: GameSnaps
   }
 
   if (player.speed === 0) {
-    ctx.strokeStyle = 'rgba(255, 233, 207, 0.85)';
-    ctx.lineWidth = 0.045;
+    ctx.strokeStyle = 'rgba(255, 246, 224, 0.92)';
+    ctx.lineWidth = 0.05;
     for (let i = 0; i < 8; i += 1) {
       const angle = (i * TAU) / 8 + 0.22;
       const inner = 0.62;
@@ -1438,7 +1683,7 @@ function drawRecoveryFeedback(ctx: CanvasRenderingContext2D, snapshot: GameSnaps
       ctx.lineTo(Math.cos(angle) * outer, 0.5 + Math.sin(angle) * outer);
       ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(255, 242, 227, 0.84)';
+    ctx.fillStyle = 'rgba(255, 246, 226, 0.92)';
     for (let i = 0; i < 8; i += 1) {
       const angle = (i * TAU) / 8 + 0.6;
       const r = 0.76 + (i % 3) * 0.07;
@@ -1459,127 +1704,6 @@ function drawRecoveryFeedback(ctx: CanvasRenderingContext2D, snapshot: GameSnaps
   ctx.restore();
 }
 
-/**
- * Low runner silhouette. The snapshot's tightened hitbox height scales the pose,
- * so the visible body stays inside the same top edge used for collision.
- */
-function drawCrouchedRunner(
-  ctx: CanvasRenderingContext2D,
-  airborne: boolean,
-  hitboxHeight: number,
-): void {
-  const designHeight = gameData.player.crouchingHeight;
-  ctx.save();
-  ctx.scale(1, hitboxHeight / designHeight);
-
-  // Scarf stays tucked close so the whole silhouette respects the low box.
-  ctx.strokeStyle = '#ff6f61';
-  ctx.lineWidth = 0.085;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-0.04, 0.29);
-  ctx.quadraticCurveTo(-0.14, 0.36, -0.24, 0.3);
-  ctx.stroke();
-
-  if (airborne) {
-    // Knees to the chest and feet tucked up: visibly different from a grounded squat.
-    drawCrouchedLeg(ctx, -0.045, 0.235, -0.19, 0.315, -0.075, 0.155, '#33457d');
-    drawCrouchedLeg(ctx, 0.06, 0.235, 0.205, 0.3, 0.09, 0.145, '#29386a');
-  } else {
-    // Grounded squat: knees out and feet still on the baseline.
-    drawCrouchedLeg(ctx, -0.055, 0.215, -0.22, 0.165, -0.105, 0.03, '#33457d');
-    drawCrouchedLeg(ctx, 0.06, 0.21, 0.205, 0.13, 0.09, 0.03, '#29386a');
-  }
-
-  // Compressed torso, shorts and a low tuck.
-  ctx.fillStyle = '#ffd166';
-  ctx.beginPath();
-  ctx.roundRect(-0.19, 0.105, 0.38, 0.195, 0.095);
-  ctx.fill();
-  ctx.fillStyle = '#ff8c5a';
-  ctx.beginPath();
-  ctx.roundRect(-0.19, 0.105, 0.38, 0.08, 0.06);
-  ctx.fill();
-
-  // Arms wrap around the folded knees.
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  if (airborne) {
-    ctx.strokeStyle = '#ffb84d';
-    ctx.lineWidth = 0.08;
-    ctx.beginPath();
-    ctx.moveTo(-0.03, 0.25);
-    ctx.lineTo(-0.17, 0.17);
-    ctx.lineTo(0.02, 0.17);
-    ctx.stroke();
-    ctx.strokeStyle = '#d9963c';
-    ctx.beginPath();
-    ctx.moveTo(0.05, 0.25);
-    ctx.lineTo(0.18, 0.2);
-    ctx.lineTo(0.17, 0.16);
-    ctx.stroke();
-  } else {
-    ctx.strokeStyle = '#ffb84d';
-    ctx.lineWidth = 0.08;
-    ctx.beginPath();
-    ctx.moveTo(0.04, 0.25);
-    ctx.lineTo(0.18, 0.18);
-    ctx.lineTo(0.2, 0.11);
-    ctx.stroke();
-    ctx.strokeStyle = '#d9963c';
-    ctx.beginPath();
-    ctx.moveTo(-0.02, 0.24);
-    ctx.lineTo(0.11, 0.16);
-    ctx.lineTo(0.16, 0.1);
-    ctx.stroke();
-  }
-
-  // Head tucked low; the hair cap and eye remain inside the 0.50 m pose.
-  ctx.fillStyle = '#ffe0b8';
-  ctx.beginPath();
-  ctx.arc(0.09, 0.345, 0.09, 0, TAU);
-  ctx.fill();
-  ctx.fillStyle = '#2b2140';
-  ctx.beginPath();
-  ctx.arc(0.08, 0.36, 0.09, Math.PI * 0.05, Math.PI * 1.12);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#1d1730';
-  ctx.beginPath();
-  ctx.arc(0.14, 0.35, 0.017, 0, TAU);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawCrouchedLeg(
-  ctx: CanvasRenderingContext2D,
-  hipX: number,
-  hipY: number,
-  kneeX: number,
-  kneeY: number,
-  footX: number,
-  footY: number,
-  color: string,
-): void {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 0.1;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(hipX, hipY);
-  ctx.lineTo(kneeX, kneeY);
-  ctx.lineTo(footX, footY);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#f8f3e7';
-  ctx.lineWidth = 0.065;
-  ctx.beginPath();
-  ctx.moveTo(footX - 0.018, footY);
-  ctx.lineTo(footX + 0.1, footY);
-  ctx.stroke();
-}
-
 /** Render-only dotted prediction of the remaining ballistic arc (reads snapshot only). */
 function drawJumpArc(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot, viewX: number): void {
   const player = snapshot.player;
@@ -1598,14 +1722,14 @@ function drawJumpArc(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot, view
   const samples = 20;
   ctx.save();
   ctx.setLineDash([0.045, 0.13]);
-  ctx.lineWidth = 0.034;
+  ctx.lineWidth = 0.04;
   ctx.lineCap = 'round';
   ctx.strokeStyle =
     player.jumpType === 'double'
-      ? 'rgba(124, 236, 255, 0.42)'
+      ? 'rgba(20, 142, 188, 0.68)'
       : player.jumpDriveActive
-        ? 'rgba(255, 218, 130, 0.55)'
-        : 'rgba(255, 230, 180, 0.32)';
+        ? 'rgba(238, 140, 20, 0.78)'
+        : 'rgba(226, 142, 28, 0.58)';
   ctx.beginPath();
   for (let i = 0; i <= samples; i += 1) {
     const tau = (airTime * i) / samples;
@@ -1622,12 +1746,12 @@ function drawJumpArc(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot, view
   ctx.restore();
 }
 
-/** Warm upward chevrons below the feet while the hold profile is still driving. */
+/** Warm gold upward chevrons below the feet while the hold profile is still driving. */
 function drawHoldDrive(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): void {
   const pulse = 0.5 + 0.5 * Math.sin(snapshot.step * 0.55);
   ctx.save();
-  ctx.strokeStyle = `rgba(255, 214, 120, ${(0.45 + 0.35 * pulse).toFixed(3)})`;
-  ctx.lineWidth = 0.04;
+  ctx.strokeStyle = `rgba(255, 152, 28, ${(0.68 + 0.3 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 0.05;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (let i = 0; i < 2; i += 1) {
@@ -1641,7 +1765,7 @@ function drawHoldDrive(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot): v
   ctx.restore();
 }
 
-/** Cool shock ring, dashed halo and downward chevrons exclusive to the air jump. */
+/** Cool mint-cyan shock ring, dashed halo and downward chevrons for the air jump. */
 function drawDoubleJumpBurst(
   ctx: CanvasRenderingContext2D,
   step: number,
@@ -1652,14 +1776,14 @@ function drawDoubleJumpBurst(
     Math.max(0, ageSeconds / DOUBLE_JUMP_AIR_TIME_SECONDS),
   );
   ctx.save();
-  ctx.strokeStyle = `rgba(124, 236, 255, ${(0.82 - 0.5 * progress).toFixed(3)})`;
-  ctx.lineWidth = 0.05;
+  ctx.strokeStyle = `rgba(14, 148, 172, ${(0.86 - 0.34 * progress).toFixed(3)})`;
+  ctx.lineWidth = 0.06;
   ctx.beginPath();
   ctx.arc(0, 0.5, 0.58 + progress * 0.42, 0, TAU);
   ctx.stroke();
 
-  ctx.strokeStyle = `rgba(214, 250, 255, ${(0.62 - 0.36 * progress).toFixed(3)})`;
-  ctx.lineWidth = 0.03;
+  ctx.strokeStyle = `rgba(255, 252, 228, ${(0.84 - 0.36 * progress).toFixed(3)})`;
+  ctx.lineWidth = 0.036;
   ctx.setLineDash([0.14, 0.1]);
   ctx.beginPath();
   ctx.arc(0, 0.5, 0.36 + progress * 0.3, 0, TAU);
@@ -1667,8 +1791,8 @@ function drawDoubleJumpBurst(
   ctx.setLineDash([]);
 
   // Concentric downward chevrons below the feet, unlike the warm first-jump drive.
-  ctx.strokeStyle = `rgba(124, 236, 255, ${(0.6 - 0.25 * progress).toFixed(3)})`;
-  ctx.lineWidth = 0.045;
+  ctx.strokeStyle = `rgba(10, 142, 166, ${(0.8 - 0.3 * progress).toFixed(3)})`;
+  ctx.lineWidth = 0.052;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const drift = (step % 7) * 0.004;
@@ -1683,142 +1807,63 @@ function drawDoubleJumpBurst(
   ctx.restore();
 }
 
-/** Tucked legs of the fixed air jump. */
-function drawDoubleJumpLeg(ctx: CanvasRenderingContext2D, variant: number): void {
-  const hipX = variant === 0 ? -0.07 : 0.07;
-  const hipY = 0.44;
-  const kneeX = hipX + (variant === 0 ? 0.14 : -0.14);
-  const kneeY = 0.3;
-  const footX = variant === 0 ? -0.03 : 0.03;
-  const footY = 0.39;
+/**
+ * Snapshot-only edge pressure for a death snail whose entire AABB is left of
+ * the view. It shares the public offscreen gap with the host's ambience, so
+ * picture and sound rise together as the snail nears the left edge. The wash
+ * is a warm dusk wash with a mint sliver and a soft teal edge vignette: still
+ * clearly an edge cue on the bright meadow, never a purple-black screen and
+ * never a grey sheet over the whole view.
+ */
+function drawOffscreenPressure(
+  ctx: CanvasRenderingContext2D,
+  snapshot: GameSnapshot,
+  view: ViewBounds,
+): void {
+  if (snapshot.phase !== 'running') {
+    return;
+  }
+  const intensity = offscreenAtmosphereIntensity(snapshot);
+  if (intensity <= 0) {
+    return;
+  }
+  const world = gameData.world;
+  ctx.save();
 
-  ctx.strokeStyle = variant === 0 ? '#33457d' : '#29386a';
-  ctx.lineWidth = 0.105;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(hipX, hipY);
-  ctx.lineTo(kneeX, kneeY);
-  ctx.lineTo(footX, footY);
-  ctx.stroke();
+  // The warm glow is screened in so pressure warms the picture instead of
+  // greying the blue sky down; only the soft outer vignette is allowed to darken.
+  ctx.globalCompositeOperation = 'screen';
+  const leftWash = ctx.createLinearGradient(0, 0, world.width, 0);
+  leftWash.addColorStop(0, `rgba(255, 170, 76, ${(0.22 * intensity).toFixed(3)})`);
+  leftWash.addColorStop(0.22, `rgba(255, 158, 66, ${(0.08 * intensity).toFixed(3)})`);
+  leftWash.addColorStop(0.5, 'rgba(255, 150, 60, 0)');
+  ctx.fillStyle = leftWash;
+  fillView(ctx, view);
 
-  ctx.strokeStyle = '#f8f3e7';
-  ctx.lineWidth = 0.07;
-  ctx.beginPath();
-  ctx.moveTo(footX - 0.02, footY);
-  ctx.lineTo(footX + (variant === 0 ? 0.11 : -0.11), footY);
-  ctx.stroke();
-}
+  // Mint sliver echoing the snail's aura, kept close to the edge.
+  const sliverWidth = Math.min(2.8, world.width * 0.18);
+  const sliver = ctx.createLinearGradient(0, 0, sliverWidth, 0);
+  sliver.addColorStop(0, `rgba(88, 232, 202, ${(0.36 * intensity).toFixed(3)})`);
+  sliver.addColorStop(1, 'rgba(88, 232, 202, 0)');
+  ctx.fillStyle = sliver;
+  ctx.fillRect(view.minX, view.minY, sliverWidth - view.minX, view.maxY - view.minY);
 
-/** Raised, open arms of the fixed air jump. */
-function drawDoubleJumpArm(ctx: CanvasRenderingContext2D, variant: number): void {
-  const shoulderX = variant === 0 ? -0.05 : 0.03;
-  const shoulderY = 0.72;
-  const elbowX = shoulderX + (variant === 0 ? -0.2 : 0.22);
-  const elbowY = 0.84;
-  const handX = elbowX + (variant === 0 ? -0.08 : 0.1);
-  const handY = 0.96;
+  ctx.globalCompositeOperation = 'source-over';
+  const centreX = world.width * 0.58;
+  const centreY = world.height * 0.5;
+  const vignette = ctx.createRadialGradient(
+    centreX,
+    centreY,
+    world.height * 0.24,
+    centreX,
+    centreY,
+    world.height * 0.86,
+  );
+  vignette.addColorStop(0, 'rgba(14, 58, 74, 0)');
+  vignette.addColorStop(0.62, `rgba(14, 58, 74, ${(0.06 * intensity).toFixed(3)})`);
+  vignette.addColorStop(1, `rgba(12, 50, 68, ${(0.26 * intensity).toFixed(3)})`);
+  ctx.fillStyle = vignette;
+  fillView(ctx, view);
 
-  ctx.strokeStyle = variant === 0 ? '#d9963c' : '#ffb84d';
-  ctx.lineWidth = 0.085;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(shoulderX, shoulderY);
-  ctx.lineTo(elbowX, elbowY);
-  ctx.lineTo(handX, handY);
-  ctx.stroke();
-}
-
-function drawAirLeg(ctx: CanvasRenderingContext2D, verticalSpeed: number, variant: number): void {
-  const rising = Math.max(-1, Math.min(1, verticalSpeed / 7));
-  const hipX = variant === 0 ? -0.07 : 0.07;
-  const hipY = 0.44;
-  const kneeX = hipX + (variant === 0 ? -0.1 : 0.16);
-  const kneeY = 0.26 + rising * 0.03;
-  const footX = kneeX + (variant === 0 ? 0.08 : -0.1);
-  const footY = 0.11 - rising * 0.03;
-
-  ctx.strokeStyle = variant === 0 ? '#33457d' : '#29386a';
-  ctx.lineWidth = 0.105;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(hipX, hipY);
-  ctx.lineTo(kneeX, kneeY);
-  ctx.lineTo(footX, footY);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#f8f3e7';
-  ctx.lineWidth = 0.07;
-  ctx.beginPath();
-  ctx.moveTo(footX - 0.02, footY);
-  ctx.lineTo(footX + 0.11, footY);
-  ctx.stroke();
-}
-
-function drawAirArm(ctx: CanvasRenderingContext2D, verticalSpeed: number, variant: number): void {
-  const rising = Math.max(-1, Math.min(1, verticalSpeed / 7));
-  const shoulderX = variant === 0 ? -0.05 : 0.03;
-  const shoulderY = 0.72;
-  const elbowX = shoulderX + (variant === 0 ? -0.13 : 0.16) + rising * 0.02;
-  const elbowY = 0.66 + rising * 0.09 - (variant === 0 ? 0.04 : 0);
-  const handX = elbowX + (variant === 0 ? -0.11 : 0.1);
-  const handY = elbowY + 0.12 - rising * 0.08;
-
-  ctx.strokeStyle = variant === 0 ? '#d9963c' : '#ffb84d';
-  ctx.lineWidth = 0.085;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(shoulderX, shoulderY);
-  ctx.lineTo(elbowX, elbowY);
-  ctx.lineTo(handX, handY);
-  ctx.stroke();
-}
-
-function drawLeg(ctx: CanvasRenderingContext2D, phase: number, variant: number): void {
-  const swing = Math.sin(phase);
-  const lift = Math.max(0, Math.cos(phase));
-  const footX = swing * 0.25;
-  const footY = 0.025 + lift * 0.14;
-  const kneeX = footX * 0.55 + 0.05;
-  const kneeY = 0.23 + lift * 0.03;
-
-  ctx.strokeStyle = variant === 0 ? '#33457d' : '#29386a';
-  ctx.lineWidth = 0.105;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(0, 0.44);
-  ctx.lineTo(kneeX, kneeY);
-  ctx.lineTo(footX, footY);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#f8f3e7';
-  ctx.lineWidth = 0.07;
-  ctx.beginPath();
-  ctx.moveTo(footX - 0.02, footY);
-  ctx.lineTo(footX + 0.11, footY);
-  ctx.stroke();
-}
-
-function drawArm(ctx: CanvasRenderingContext2D, phase: number): void {
-  const swing = Math.sin(phase);
-  const shoulderX = 0.02;
-  const shoulderY = 0.72;
-  const elbowX = shoulderX + swing * 0.11 + 0.05;
-  const elbowY = 0.58;
-  const handX = elbowX + swing * 0.16 + 0.06;
-  const handY = 0.56 + Math.abs(swing) * 0.08;
-
-  ctx.strokeStyle = '#ffb84d';
-  ctx.lineWidth = 0.085;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(shoulderX, shoulderY);
-  ctx.lineTo(elbowX, elbowY);
-  ctx.lineTo(handX, handY);
-  ctx.stroke();
+  ctx.restore();
 }

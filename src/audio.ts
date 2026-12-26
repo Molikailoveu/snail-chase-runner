@@ -998,11 +998,11 @@ export class GameAudio {
         this.playNoise(at, 0.3, 0.15, 'lowpass', 900, 180, 0.7);
         break;
       case 'snailCatchUpApplied':
-        // Short rising rush (the snail snaps forward offscreen), distinct from
-        // the low impact thuds and the long full-stall drop.
-        this.playTone(at, 310, 760, 0.085, 'triangle', 0.17);
-        this.playTone(at + 0.055, 760, 1180, 0.1, 'sine', 0.12);
-        this.playNoise(at, 0.075, 0.05, 'bandpass', 1500, 2600, 1.4);
+        // The 0.5 s eased rush: a rising, slightly accelerating whoosh with a
+        // soft noise sweep, distinct from impact thuds and the full-stall drop.
+        this.playTone(at, 210, 900, 0.48, 'triangle', 0.15, 0.05);
+        this.playTone(at + 0.03, 420, 1320, 0.43, 'sine', 0.08, 0.07);
+        this.playNoise(at, 0.46, 0.09, 'bandpass', 900, 3200, 1.3, 0.12);
         break;
       case 'recoveryCompleted':
         this.playTone(at, 523.25, 523.25, 0.14, 'sine', 0.16);

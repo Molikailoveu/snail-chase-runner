@@ -214,14 +214,24 @@ export type GameEvent =
       readonly templateId: string;
       readonly templateIndex: number;
       readonly ratio: number;
-      /** Centre-to-centre player-minus-snail distance before this move. */
+      /** Actual centre-to-centre gap when this rush was (re)started. */
       readonly chaseDistanceBefore: number;
-      /** Centre-to-centre player-minus-snail distance after this move. */
-      readonly chaseDistanceAfter: number;
-      /** Distance the snail instantly moved toward the player. */
-      readonly distanceClosed: number;
+      /**
+       * Gap the already pending rush would have left if it had finished before
+       * this hit; the new ratio and floor apply to this projected gap.
+       */
+      readonly projectedChaseDistanceBefore: number;
+      /** Gap after the planned extra displacement, in the start reference frame. */
+      readonly targetChaseDistance: number;
+      /** Additional extra distance granted by this hit (not the whole rush). */
+      readonly plannedDistanceClosed: number;
+      /** Total extra distance still scheduled from this restart onward. */
+      readonly totalPendingDistance: number;
+      readonly durationSteps: number;
+      readonly minChaseDistance: number;
       readonly snailXBefore: number;
-      readonly snailXAfter: number;
+      /** Planned world x after the total pending extra move (before ordinary movement). */
+      readonly snailXTarget: number;
     }
   | {
       readonly type: 'recoveryCompleted';
@@ -415,6 +425,26 @@ export interface SnailHitbox {
   readonly height: number;
 }
 
+export interface SnailCatchUpSnapshot {
+  /** True while the rush is running; false on its one completion snapshot. */
+  readonly active: boolean;
+  /** Fixed steps advanced since this rush was (re)started. */
+  readonly elapsedSteps: number;
+  /** Total fixed-step duration of this rush. */
+  readonly durationSteps: number;
+  /** Linear fixed-step progress (elapsedSteps / durationSteps); motion uses smoothstep. */
+  readonly progress: number;
+  /** Actual centre-to-centre gap at the start of this rush. */
+  readonly chaseDistanceAtStart: number;
+  /** Planned gap after the extra displacement, in the start reference frame. */
+  readonly targetChaseDistance: number;
+  readonly minChaseDistance: number;
+  /** Total extra distance this rush schedules from its restart position. */
+  readonly plannedDistance: number;
+  /** Extra distance already delivered; may be below planned if the floor clamps. */
+  readonly appliedDistance: number;
+}
+
 export interface SnailSnapshot {
   /** Centre x in world metres; never clamped to the camera view. */
   readonly x: number;
@@ -455,6 +485,8 @@ export interface SnailSnapshot {
   readonly nextKnockbackDistance: number;
   /** Every growth band created this run; expired bands remain listed with 0 steps. */
   readonly graceBands: readonly GrowthGraceBandSnapshot[];
+  /** Active/just-completed offscreen catch-up rush, or null when none exists. */
+  readonly catchUp: SnailCatchUpSnapshot | null;
 }
 
 export interface GameSnapshot {
@@ -510,11 +542,27 @@ export interface GameSessionConfig {
   /** Initial death-snail speed (m/s); defaults to the starting tier's snailSpeed. */
   readonly initialSnailSpeed?: number;
   /**
-   * Share of the current chase distance closed instantly by an offscreen
-   * snail after a hit that really slows the player. Defaults to
-   * gameData.snail.offscreenCatchUpRatio; must be finite in [0, 1].
+   * Share applied to the projected chase gap when an actual hit slowdown
+   * starts or re-targets the offscreen catch-up rush for a fully offscreen
+   * snail. The projected gap already subtracts catch-up distance still being
+   * delivered by an active rush. Defaults to
+   * gameData.snail.offscreenCatchUpRatio; must be finite and in [0, 1]. The
+   * extra displacement is eased over the configured fixed-step duration and
+   * bounded by the minimum chase distance.
    */
   readonly offscreenCatchUpRatio?: number;
+  /**
+   * Minimum centre-to-centre chase gap protected from extra catch-up
+   * displacement. Defaults to gameData.snail.offscreenCatchUpMinChaseDistance;
+   * must be finite and non-negative.
+   */
+  readonly offscreenCatchUpMinChaseDistance?: number;
+  /**
+   * Fixed duration of the eased catch-up rush in seconds. Defaults to
+   * gameData.snail.offscreenCatchUpDurationSeconds; must be finite, > 0 and
+   * at most 5 s.
+   */
+  readonly offscreenCatchUpDurationSeconds?: number;
 }
 
 interface PreparedConfig {
@@ -523,6 +571,20 @@ interface PreparedConfig {
   readonly templates: readonly TrackTemplate[];
   readonly templateSequence: readonly TrackTemplate[];
   readonly offscreenCatchUpRatio: number;
+  readonly offscreenCatchUpMinChaseDistance: number;
+  readonly offscreenCatchUpDurationSeconds: number;
+  readonly offscreenCatchUpDurationSteps: number;
+}
+
+interface CatchUpAnimationState {
+  active: boolean;
+  elapsedSteps: number;
+  readonly durationSteps: number;
+  readonly totalDistance: number;
+  appliedDistance: number;
+  readonly chaseDistanceAtStart: number;
+  readonly targetChaseDistance: number;
+  readonly minChaseDistance: number;
 }
 
 interface TemplateInstance {
@@ -824,6 +886,8 @@ export class GameSession {
   /** Knockback combo state; only knockback hits update these fields. */
   private knockbackLastHitStep: number | null = null;
   private knockbackLastDistance = 0;
+  /** Current eased offscreen catch-up rush; null when no rush is present. */
+  private catchUpAnimation: CatchUpAnimationState | null = null;
   /** One band per actual growth, in growth order; expired bands stay at 0. */
   private readonly growthBands: GrowthBandState[] = [];
   /** Picked item keys ("templateInstanceIndex:itemIndex") mapped to pickup step. */
@@ -885,6 +949,33 @@ export class GameSession {
     ) {
       throw new RangeError('offscreenCatchUpRatio must be a finite number in [0, 1]');
     }
+    const offscreenCatchUpMinChaseDistance =
+      config.offscreenCatchUpMinChaseDistance ??
+      gameData.snail.offscreenCatchUpMinChaseDistance;
+    if (
+      !Number.isFinite(offscreenCatchUpMinChaseDistance) ||
+      offscreenCatchUpMinChaseDistance < 0
+    ) {
+      throw new RangeError(
+        'offscreenCatchUpMinChaseDistance must be a finite, non-negative number',
+      );
+    }
+    const offscreenCatchUpDurationSeconds =
+      config.offscreenCatchUpDurationSeconds ??
+      gameData.snail.offscreenCatchUpDurationSeconds;
+    if (
+      !Number.isFinite(offscreenCatchUpDurationSeconds) ||
+      offscreenCatchUpDurationSeconds <= 0 ||
+      offscreenCatchUpDurationSeconds > 5
+    ) {
+      throw new RangeError(
+        'offscreenCatchUpDurationSeconds must be a finite number in (0, 5]',
+      );
+    }
+    const offscreenCatchUpDurationSteps = Math.max(
+      1,
+      Math.round(offscreenCatchUpDurationSeconds / gameData.simulation.fixedStepSeconds),
+    );
 
     this.config = Object.freeze({
       seed,
@@ -892,6 +983,9 @@ export class GameSession {
       templates: Object.freeze([...(config.templates ?? gameData.templates)]),
       templateSequence: Object.freeze([...(config.templateSequence ?? [])]),
       offscreenCatchUpRatio,
+      offscreenCatchUpMinChaseDistance,
+      offscreenCatchUpDurationSeconds,
+      offscreenCatchUpDurationSteps,
     });
     this.tierIndex = startingTierIndex;
     this.speed = initialSpeed;
@@ -991,6 +1085,7 @@ export class GameSession {
       knockbackLastDistance: this.knockbackLastDistance,
       nextKnockbackDistance: this.nextKnockbackDistance(),
       graceBands: this.buildGraceBandSnapshots(),
+      catchUp: this.buildCatchUpSnapshot(),
     });
     return Object.freeze({
       phase: this.phase,
@@ -1046,6 +1141,9 @@ export class GameSession {
     );
     this.advanceForward(this.speed * dt);
     this.snailX += this.snailSpeed * dt;
+    // The eased catch-up rush is real extra movement inside stage 2, before
+    // the sweep captures the snail's motion for this step.
+    this.advanceCatchUpAnimation();
     const snailXAfterMove = this.snailX;
     this.advanceJump(eventStep);
     this.advanceCrouch(eventStep);
@@ -2037,10 +2135,11 @@ export class GameSession {
   /**
    * Offscreen catch-up for one hit that really lowered the player's speed
    * (`speedAfter < speedBefore`). Only a snail whose whole closed AABB is
-   * already at or left of the camera's left edge qualifies; it instantly
-   * moves toward the player by `ratio` of the current centre-to-centre chase
-   * distance. Nothing else (snailSpeed, slow, knockback, growth, grace, player
-   * state, score) is touched.
+   * already at or left of the camera's left edge qualifies. It starts or
+   * re-targets an eased rush that closes `ratio` of the projected gap, up to
+   * but never past the data-configured minimum chase distance. The snail does
+   * not jump on this step; ordinary movement, knockback, slow, growth and
+   * scoring stay untouched.
    */
   private maybeApplyOffscreenCatchUp(
     eventStep: number,
@@ -2065,12 +2164,40 @@ export class GameSession {
     if (!(chaseDistanceBefore > 0)) {
       return;
     }
-    const distanceClosed = chaseDistanceBefore * ratio;
-    if (!(distanceClosed > 0)) {
+    const active = this.catchUpAnimation;
+    const pendingRemaining =
+      active !== null && active.active
+        ? Math.max(0, active.totalDistance - active.appliedDistance)
+        : 0;
+    // A new hit never double-counts a rush that is still being delivered:
+    // its ratio and floor apply to the gap that remains once the pending
+    // extra distance has finished.
+    const projectedChaseDistanceBefore = chaseDistanceBefore - pendingRemaining;
+    const targetChaseDistance = Math.max(
+      this.config.offscreenCatchUpMinChaseDistance,
+      projectedChaseDistanceBefore * (1 - ratio),
+    );
+    if (!(targetChaseDistance < projectedChaseDistanceBefore)) {
       return;
     }
+    const plannedDistanceClosed = projectedChaseDistanceBefore - targetChaseDistance;
     const snailXBefore = this.snailX;
-    this.snailX = snailXBefore + distanceClosed;
+    const snailXTarget = this.distanceSum - targetChaseDistance;
+    const totalPendingDistance = snailXTarget - snailXBefore;
+    if (!(totalPendingDistance > 0)) {
+      return;
+    }
+    const durationSteps = this.config.offscreenCatchUpDurationSteps;
+    this.catchUpAnimation = {
+      active: true,
+      elapsedSteps: 0,
+      durationSteps,
+      totalDistance: totalPendingDistance,
+      appliedDistance: 0,
+      chaseDistanceAtStart: chaseDistanceBefore,
+      targetChaseDistance,
+      minChaseDistance: this.config.offscreenCatchUpMinChaseDistance,
+    };
     this.events.push(
       Object.freeze({
         type: 'snailCatchUpApplied' as const,
@@ -2084,12 +2211,73 @@ export class GameSession {
         templateIndex,
         ratio,
         chaseDistanceBefore,
-        chaseDistanceAfter: this.distanceSum - this.snailX,
-        distanceClosed,
+        projectedChaseDistanceBefore,
+        targetChaseDistance,
+        plannedDistanceClosed,
+        totalPendingDistance,
+        durationSteps,
+        minChaseDistance: this.config.offscreenCatchUpMinChaseDistance,
         snailXBefore,
-        snailXAfter: this.snailX,
+        snailXTarget,
       }),
     );
+  }
+
+  /**
+   * Advances an existing rush by one fixed step: smoothstep easing on the
+   * total pending extra distance, applied on top of the normal movement just
+   * completed. The floor only limits this extra delta, so ordinary chase
+   * motion can still bring the snail closer on its own. A completion snapshot
+   * keeps `active: false` for one frame; the following running step clears it.
+   */
+  private advanceCatchUpAnimation(): void {
+    const state = this.catchUpAnimation;
+    if (state === null) {
+      return;
+    }
+    if (!state.active) {
+      this.catchUpAnimation = null;
+      return;
+    }
+    const elapsedSteps = Math.min(state.durationSteps, state.elapsedSteps + 1);
+    const linearProgress = elapsedSteps / state.durationSteps;
+    const easedProgress = linearProgress * linearProgress * (3 - 2 * linearProgress);
+    const scheduledDelta = Math.max(
+      0,
+      state.totalDistance * easedProgress - state.appliedDistance,
+    );
+    const gapAfterNormalMovement = this.distanceSum - this.snailX;
+    const extraRoom = Math.max(
+      0,
+      gapAfterNormalMovement - state.minChaseDistance,
+    );
+    const delta = Math.min(scheduledDelta, extraRoom);
+    if (delta > 0) {
+      this.snailX += delta;
+      state.appliedDistance += delta;
+    }
+    state.elapsedSteps = elapsedSteps;
+    if (elapsedSteps >= state.durationSteps) {
+      state.active = false;
+    }
+  }
+
+  private buildCatchUpSnapshot(): SnailCatchUpSnapshot | null {
+    const state = this.catchUpAnimation;
+    if (state === null) {
+      return null;
+    }
+    return Object.freeze({
+      active: state.active,
+      elapsedSteps: state.elapsedSteps,
+      durationSteps: state.durationSteps,
+      progress: state.elapsedSteps / state.durationSteps,
+      chaseDistanceAtStart: state.chaseDistanceAtStart,
+      targetChaseDistance: state.targetChaseDistance,
+      minChaseDistance: state.minChaseDistance,
+      plannedDistance: state.totalDistance,
+      appliedDistance: state.appliedDistance,
+    });
   }
 
   private applyPressJump(eventStep: number): void {

@@ -1,4 +1,5 @@
 import './styles.css';
+import { preloadArt } from './art';
 import { GameAudio } from './audio';
 import { gameData } from './gameData';
 import { GameSession } from './game/session';
@@ -111,6 +112,13 @@ let runSettled = false;
 /** Null until a start gesture; no session exists while the start overlay is shown. */
 let session: GameSession | null = null;
 
+/** Local art state: the loader runs once at page load and retries only after a failure. */
+let artState: 'loading' | 'ready' | 'failed' = 'loading';
+/** True between a start gesture and the art library becoming drawable. */
+let artStartPending = false;
+/** Error line appended to the start card only when a picture failed to load. */
+let artErrorLine: HTMLElement | null = null;
+
 let rafId: number | null = null;
 /** Timestamp of the previous frame on the current uninterrupted active interval. */
 let lastFrameTime: number | null = null;
@@ -141,6 +149,53 @@ function resizeCanvas(): void {
 function resetClock(): void {
   accumulator = 0;
   lastFrameTime = null;
+}
+
+function showArtFailure(error: unknown): void {
+  if (artErrorLine === null) {
+    artErrorLine = document.createElement('p');
+    artErrorLine.className = 'asset-error';
+    artErrorLine.setAttribute('role', 'alert');
+    const card = startOverlay.querySelector<HTMLElement>('.start-card') ?? startOverlay;
+    card.append(artErrorLine);
+  }
+  const detail = error instanceof Error ? error.message : String(error);
+  artErrorLine.textContent = `美术资源加载失败，请刷新页面或再次点击重试。${detail}`;
+  artErrorLine.hidden = false;
+}
+
+function clearArtFailure(): void {
+  if (artErrorLine !== null) {
+    artErrorLine.hidden = true;
+    artErrorLine.textContent = '';
+  }
+}
+
+/**
+ * Starts or retries the one local preload. A start gesture that arrived while
+ * pictures were still loading is honoured here without calling audio.beginRun
+ * a second time, so the run's single music pass is never restarted.
+ */
+function startArtLoad(): void {
+  artState = 'loading';
+  preloadArt().then(
+    () => {
+      artState = 'ready';
+      clearArtFailure();
+      if (artStartPending) {
+        artStartPending = false;
+        beginNewRun();
+      }
+    },
+    (error: unknown) => {
+      artState = 'failed';
+      if (artStartPending) {
+        artStartPending = false;
+        audio.endRun();
+      }
+      showArtFailure(error);
+    },
+  );
 }
 
 function hideRunGuidance(): void {
@@ -324,7 +379,6 @@ function resume(): void {
 
 function beginNewRun(): void {
   session = new GameSession();
-  audio.beginRun();
   runSettled = false;
 
   startOverlay.hidden = true;
@@ -341,12 +395,22 @@ function beginNewRun(): void {
 }
 
 function startRun(): void {
-  if (session !== null) {
+  if (session !== null || artStartPending) {
     return;
   }
 
-  // A start gesture only constructs the run. It is never queued as game input.
-  beginNewRun();
+  // Web Audio must be unlocked synchronously inside the gesture. The session
+  // is created as soon as the local pictures are ready; if they already are,
+  // this is the same immediate start as before.
+  audio.beginRun();
+  if (artState === 'ready') {
+    beginNewRun();
+    return;
+  }
+  artStartPending = true;
+  if (artState === 'failed') {
+    startArtLoad();
+  }
 }
 
 function restartRun(): void {
@@ -355,6 +419,7 @@ function restartRun(): void {
   }
 
   // A brand-new session drops the old run's queues, events, timers and motion.
+  audio.beginRun();
   beginNewRun();
 }
 
@@ -451,3 +516,4 @@ window.addEventListener('resize', () => {
 startBestValue.textContent = String(bestScore);
 resultBestValue.textContent = String(bestScore);
 resizeCanvas();
+startArtLoad();

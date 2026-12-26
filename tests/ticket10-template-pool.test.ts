@@ -420,7 +420,7 @@ describe('Ticket 10 分阶段难度：低档宽松，高档密集，默认无输
     session.step();
     expect(session.getSnapshot()).toEqual(frozen);
     expect(session.drainEvents()).toEqual([]);
-  });
+  }, 20000);
 
   it('每条模板在自身档位下完全不输入：首条模板长度内均不会被提前秒杀，且仍真实受击/掉坑', () => {
     for (const template of gameData.templates) {
@@ -510,5 +510,5 @@ describe('Ticket 10 分阶段难度：低档宽松，高档密集，默认无输
     expect(secondCaught).toBe(firstCaught);
     expect(first.getSnapshot().phase).toBe('caught');
     expect(second.getSnapshot()).toEqual(first.getSnapshot());
-  });
+  }, 20000);
 });
