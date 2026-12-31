@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="800" viewBox="0 0 80 800">
+  <!-- Original project art: the static deck mallet. One 80 x 800 column;
+       the hammer head fills the full 80 unit width and its lowest pixel row is
+       the bottom of the viewBox, so when drawn 0.8 m wide x 8.0 m tall with its
+       bottom on obstacle.bottom the striking face sits exactly on the crouch
+       clearance line. It is a still hanging prop: no swing is drawn or simulated. -->
+  <defs>
+    <linearGradient id="malletIron" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8ea2b2"/>
+      <stop offset="0.16" stop-color="#566a7b"/>
+      <stop offset="0.55" stop-color="#34414e"/>
+      <stop offset="0.86" stop-color="#27333d"/>
+      <stop offset="1" stop-color="#162027"/>
+    </linearGradient>
+    <linearGradient id="malletHandle" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7a4c27"/>
+      <stop offset="0.4" stop-color="#c88a4b"/>
+      <stop offset="0.62" stop-color="#e0aa68"/>
+      <stop offset="1" stop-color="#7e512b"/>
+    </linearGradient>
+    <linearGradient id="malletBrass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f0cc7a"/>
+      <stop offset="0.5" stop-color="#b9853a"/>
+      <stop offset="1" stop-color="#6f4e20"/>
+    </linearGradient>
+  </defs>
+  <!-- iron chain from above the field down to the eye ring -->
+  <ellipse cx="40" cy="13" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="11" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="35" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="33" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="57" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="55" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="79" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="77" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="101" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="99" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="123" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="121" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="145" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="143" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="167" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="165" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="189" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="187" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="211" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="209" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="233" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="231" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="255" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="253" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="277" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="275" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="299" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="297" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="321" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="319" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="343" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="341" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="365" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="363" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="387" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="385" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="409" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="407" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="431" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="429" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="453" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="451" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="475" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="473" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="497" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="495" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="519" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="517" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="541" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="539" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="563" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="561" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="585" rx="10" ry="14" fill="none" stroke="#26343f" stroke-width="7"/>
+  <ellipse cx="37.5" cy="583" rx="7" ry="10" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <ellipse cx="40" cy="607" rx="8" ry="12" fill="none" stroke="#26343f" stroke-width="5"/>
+  <ellipse cx="37.5" cy="605" rx="5" ry="8" fill="none" stroke="#8ea2b2" stroke-width="1.8" opacity="0.75"/>
+  <!-- eye ring and swivel plate -->
+  <circle cx="40" cy="613" r="18" fill="none" stroke="#2a3742" stroke-width="8"/>
+  <circle cx="40" cy="613" r="18" fill="none" stroke="#c1d2dd" stroke-width="2.2" opacity="0.8"/>
+  <rect x="24" y="624" width="32" height="20" rx="6" fill="#3d4d5b" stroke="#1c2831" stroke-width="2"/>
+  <circle cx="30" cy="634" r="2.6" fill="#dbcd9c"/><circle cx="50" cy="634" r="2.6" fill="#dbcd9c"/>
+  <!-- wooden handle, slightly wider at the head -->
+  <path d="M32 642 Q32 636 37 636 H43 Q48 636 48 642 L51 744 Q41 752 31 744 Z" fill="url(#malletHandle)" stroke="#3f2916" stroke-width="2.4"/>
+  <path d="M36 644 V738" stroke="#f7d393" stroke-width="3.2" opacity="0.65" stroke-linecap="round"/>
+  <path d="M44 652 V728" stroke="#6d4523" stroke-width="1.6" opacity="0.7" stroke-linecap="round"/>
+  <path d="M34 690 Q40 686 46 691 M37 708 Q41 705 47 709 M36 720 Q42 717 46 721" fill="none" stroke="#6d4523" stroke-width="1.3" opacity="0.75"/>
+  <!-- heavy iron head: full 0.8 m width, lowest edge is the exact clearance line -->
+  <path d="M5 732 L75 732 L79 740 L79 790 L71 800 L9 800 L1 790 L1 740 Z" fill="url(#malletIron)" stroke="#101a21" stroke-width="2.4"/>
+  <path d="M7 742 L73 742 L75 750 L5 750 Z" fill="#b6c8d6" opacity="0.55"/>
+  <path d="M4 756 H76" stroke="#91a9ba" stroke-width="1.6" opacity="0.7"/>
+  <path d="M4 758 H76" stroke="#1f2c36" stroke-width="1.6" opacity="0.8"/>
+  <path d="M5 780 H75 L73 786 H7 Z" fill="#1c2832" opacity="0.8"/>
+  <!-- brass band around the middle of the head -->
+  <rect x="30" y="730.5" width="20" height="71" rx="3" fill="url(#malletBrass)" stroke="#4a3214" stroke-width="1.6"/>
+  <path d="M34 737 V793" stroke="#fff0b5" stroke-width="1.5" opacity="0.7"/>
+  <circle cx="40" cy="750" r="3.4" fill="#6a4a1d" stroke="#f4d18a" stroke-width="1"/>
+  <circle cx="40" cy="783" r="3.4" fill="#6a4a1d" stroke="#f4d18a" stroke-width="1"/>
+  <!-- rivets, chipped edges, rust flecks and wear scratches -->
+  <g fill="#d8c88f" stroke="#2c2618" stroke-width="0.9">
+    <circle cx="11" cy="738" r="3"/><circle cx="69" cy="738" r="3"/>
+    <circle cx="11" cy="790" r="3"/><circle cx="69" cy="790" r="3"/>
+  </g>
+  <path d="M18 766 l8 -4 M58 768 l9 5 M20 780 l5 -3 M60 778 l5 4" stroke="#aabccb" stroke-width="1.4" opacity="0.65" stroke-linecap="round"/>
+  <path d="M73 744 l3 8 -2 6 M6 757 l3 5 -1 4 M26 791 l4 -2 3 1" stroke="#8d5c31" stroke-width="2.2" opacity="0.8" stroke-linecap="round" fill="none"/>
+  <path d="M70 788 l6 -5 M9 744 l4 3" stroke="#0c141a" stroke-width="2" opacity="0.9" stroke-linecap="round"/>
+  <!-- crisp lower lip exactly at y = 800 -->
+  <path d="M9 798 H71" stroke="#0d151b" stroke-width="4" stroke-linecap="butt"/>
+</svg>

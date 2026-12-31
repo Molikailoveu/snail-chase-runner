@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+  <!-- Original project art: the deck crate. Hand-authored for the raised
+       deck route; not derived from any external sprite. The full 120 x 80
+       rectangle is opaque so the drawn silhouette is the 1.2 m x 0.8 m solid
+       box the simulation uses. -->
+  <defs>
+    <linearGradient id="crateWood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d79a5b"/>
+      <stop offset="0.52" stop-color="#c18349"/>
+      <stop offset="1" stop-color="#a56636"/>
+    </linearGradient>
+    <linearGradient id="crateIron" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#384651"/>
+      <stop offset="0.38" stop-color="#8fa3b1"/>
+      <stop offset="0.55" stop-color="#556675"/>
+      <stop offset="1" stop-color="#2e3b46"/>
+    </linearGradient>
+  </defs>
+
+  <!-- outer box -->
+  <rect x="0" y="0" width="120" height="80" rx="4" fill="#5d3d24"/>
+  <rect x="3" y="3" width="114" height="74" rx="2" fill="url(#crateWood)"/>
+
+  <!-- three boards with darker gaps and wavy grain -->
+  <path d="M3 27 H117 M3 54 H117" stroke="#6f4628" stroke-width="2" fill="none"/>
+  <path d="M5 11 C18 7 30 15 44 11 S70 8 84 12 S108 10 115 11" fill="none" stroke="#8a5a31" stroke-width="1.6" opacity="0.8"/>
+  <path d="M4 20 C20 16 32 23 48 19 S76 17 90 21 S108 19 116 20" fill="none" stroke="#ecc086" stroke-width="1.1" opacity="0.65"/>
+  <path d="M5 37 C19 33 34 42 50 37 S78 34 93 39 S109 37 115 37" fill="none" stroke="#8a5a31" stroke-width="1.6" opacity="0.8"/>
+  <path d="M4 47 C21 43 35 51 52 46 S80 44 95 48 S110 46 116 47" fill="none" stroke="#ecc086" stroke-width="1.1" opacity="0.6"/>
+  <path d="M5 64 C21 60 36 69 53 63 S80 61 96 66 S110 64 115 64" fill="none" stroke="#8a5a31" stroke-width="1.6" opacity="0.8"/>
+  <path d="M4 73 C21 69 36 77 53 71 S82 70 98 74 S110 72 116 73" fill="none" stroke="#ecc086" stroke-width="1.1" opacity="0.55"/>
+
+  <!-- diagonal braces -->
+  <path d="M8 70 L111 10" stroke="#7a4f2b" stroke-width="6.5" stroke-linecap="round" opacity="0.95"/>
+  <path d="M8 70 L111 10" stroke="#d4a067" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/>
+  <path d="M112 70 L9 10" stroke="#7a4f2b" stroke-width="5" stroke-linecap="round" opacity="0.8"/>
+  <path d="M112 70 L9 10" stroke="#c58f57" stroke-width="1.6" stroke-linecap="round" opacity="0.7"/>
+
+  <!-- iron straps, caps and rivets -->
+  <rect x="0" y="0" width="120" height="5" rx="2.5" fill="url(#crateIron)"/>
+  <rect x="0" y="75" width="120" height="5" rx="2.5" fill="url(#crateIron)"/>
+  <rect x="16" y="0" width="10" height="80" fill="url(#crateIron)"/>
+  <rect x="94" y="0" width="10" height="80" fill="url(#crateIron)"/>
+  <path d="M21 0 V80 M99 0 V80" stroke="#1e2c36" stroke-width="1.2" opacity="0.8"/>
+  <path d="M18 1 V79 M96 1 V79" stroke="#c8d8e0" stroke-width="1" opacity="0.55"/>
+  <g fill="#d7c089" stroke="#3a2a19" stroke-width="0.9">
+    <circle cx="21" cy="10" r="2.2"/>
+    <circle cx="21" cy="66" r="2.2"/>
+    <circle cx="99" cy="10" r="2.2"/>
+    <circle cx="99" cy="66" r="2.2"/>
+    <circle cx="8" cy="8" r="1.6"/>
+    <circle cx="112" cy="8" r="1.6"/>
+    <circle cx="8" cy="72" r="1.6"/>
+    <circle cx="112" cy="72" r="1.6"/>
+  </g>
+
+  <!-- swing tag: rope loop + pale tag with a leaf stamp -->
+  <path d="M40 4 C52 14 66 13 77 6" fill="none" stroke="#f4dfae" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M40 4 C52 14 66 13 77 6" fill="none" stroke="#b58a55" stroke-width="0.9" stroke-linecap="round" stroke-dasharray="2.5 2"/>
+  <g transform="rotate(8 78 33)">
+    <rect x="66" y="15" width="25" height="31" rx="4" fill="#f4e3ae" stroke="#77603a" stroke-width="1.8"/>
+    <path d="M78.5 38 C69 32 70 23 80 21 C86 27 86 34 78.5 38 Z" fill="#5c9b3e"/>
+    <path d="M78.5 38 V23" stroke="#2f6126" stroke-width="1.5" fill="none"/>
+    <path d="M78.5 30 L72.8 26 M78.5 27 L83.5 24.4" stroke="#2f6126" stroke-width="1.2" fill="none"/>
+  </g>
+
+  <!-- bolder outline kept inside the box so no paint leaves the solid box -->
+  <rect x="1" y="1" width="118" height="78" rx="3.5" fill="none" stroke="#382515" stroke-width="2"/>
+</svg>
